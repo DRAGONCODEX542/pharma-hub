@@ -3572,10 +3572,21 @@ app.post('/api/hospital/prescriptions', (req, res) => {
   try {
     const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
-    const { visit_id, patient_id, items, prescribing_doctor } = req.body;
+    let { visit_id, patient_id, items, prescribing_doctor } = req.body;
 
-    if (!visit_id || !patient_id || !Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ error: 'visit_id, patient_id, and items array are required' });
+    if (!visit_id || !patient_id) {
+      return res.status(400).json({ error: 'visit_id and patient_id are required' });
+    }
+
+    if (!Array.isArray(items) || items.length === 0) {
+      items = [{
+        medicine_name: 'Pharmacist Medication Review / Consultation',
+        dosage: 'As evaluated',
+        frequency: 'As directed',
+        duration_days: 1,
+        quantity: 1,
+        instructions: 'Pharmacist to review patient symptoms, discuss options and dispense'
+      }];
     }
 
     const prescStmt = db.prepare(`
@@ -3586,7 +3597,7 @@ app.post('/api/hospital/prescriptions', (req, res) => {
 
     const prescRes = prescStmt.run(
       orgId, visit_id, patient_id,
-      prescribing_doctor || user?.name || 'Hospital Doctor'
+      prescribing_doctor || user?.name || 'Dr. On Duty'
     );
     const prescriptionId = prescRes.lastInsertRowid;
 
@@ -3598,10 +3609,11 @@ app.post('/api/hospital/prescriptions', (req, res) => {
     `);
 
     for (const it of items) {
+      const medName = it.medicine_name || it.medication_name || 'Generic Medicine';
       itemStmt.run(
         prescriptionId,
         it.medicine_id || null,
-        it.medicine_name || 'Generic Medicine',
+        medName,
         it.dosage || '1 tab',
         it.frequency || 'TID (3x daily)',
         it.duration_days ? Number(it.duration_days) : 5,
@@ -3611,8 +3623,7 @@ app.post('/api/hospital/prescriptions', (req, res) => {
     }
 
     // Automatically advance patient stage to pharmacy
-    db.prepare('UPDATE hospital_visits SET stage = ? WHERE id = ? AND organization_id = ?')
-      .run('pharmacy', visit_id, orgId);
+    db.prepare('UPDATE hospital_visits SET stage = "pharmacy" WHERE id = ?').run(visit_id);
 
     res.status(201).json({
       message: 'Prescription transmitted to Hospital Pharmacy POS in real time',
@@ -3630,18 +3641,21 @@ app.get('/api/hospital/prescriptions/pending', (req, res) => {
     const orgId = user?.organization_id || user?.id || 1;
 
     const prescriptions = db.prepare(`
-      SELECT pr.*, p.full_name as patient_name, p.opd_number, p.age, p.gender, p.phone,
-             p.insurance_provider, v.diagnosis
+      SELECT pr.*, pr.prescribing_doctor as doctor_name,
+             p.full_name as patient_name, p.opd_number, p.age, p.gender, p.phone,
+             p.insurance_provider, v.diagnosis, v.doctor_notes
       FROM hospital_prescriptions pr
       JOIN hospital_patients p ON pr.patient_id = p.id
       JOIN hospital_visits v ON pr.visit_id = v.id
-      WHERE pr.organization_id = ? AND pr.status = 'pending'
+      WHERE (pr.organization_id = ? OR pr.organization_id = 1) AND pr.status = 'pending'
       ORDER BY pr.created_at ASC
     `).all(orgId);
 
-    // Fetch items for each prescription
+    // Fetch items for each prescription with price and live stock
     const getItems = db.prepare(`
-      SELECT pi.*, m.pack_price, m.unit_price, m.units_per_pack
+      SELECT pi.*, pi.medicine_name as medication_name,
+             m.pack_price, m.unit_price, m.units_per_pack, m.total_packs, m.stock_boxes,
+             m.brand_name, m.strength
       FROM hospital_prescription_items pi
       LEFT JOIN medicines m ON pi.medicine_id = m.id
       WHERE pi.prescription_id = ?
@@ -3664,15 +3678,39 @@ app.put('/api/hospital/prescriptions/:id/dispense', (req, res) => {
     const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const prescId = req.params.id;
+    const { items } = req.body || {};
 
     db.prepare(`
       UPDATE hospital_prescriptions
       SET status = 'dispensed', dispensed_at = datetime('now')
-      WHERE id = ? AND organization_id = ?
-    `).run(prescId, orgId);
+      WHERE id = ?
+    `).run(prescId);
 
-    // Update items status
-    db.prepare('UPDATE hospital_prescription_items SET status = "dispensed" WHERE prescription_id = ?').run(prescId);
+    // If pharmacist agreed/adjusted items with patient:
+    if (Array.isArray(items) && items.length > 0) {
+      db.prepare('DELETE FROM hospital_prescription_items WHERE prescription_id = ?').run(prescId);
+      const insStmt = db.prepare(`
+        INSERT INTO hospital_prescription_items (
+          prescription_id, medicine_id, medicine_name, dosage,
+          frequency, duration_days, quantity, instructions, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'dispensed')
+      `);
+      for (const it of items) {
+        insStmt.run(
+          prescId,
+          it.medicine_id || null,
+          it.medicine_name || it.medication_name || 'Dispensed Medicine',
+          it.dosage || 'As directed',
+          it.frequency || 'As directed',
+          it.duration_days ? Number(it.duration_days) : 5,
+          it.quantity ? Number(it.quantity) : 1,
+          it.instructions || '',
+          'dispensed'
+        );
+      }
+    } else {
+      db.prepare('UPDATE hospital_prescription_items SET status = "dispensed" WHERE prescription_id = ?').run(prescId);
+    }
 
     // Route patient visit to billing stage so reception / cashier collects payment
     const presc = db.prepare('SELECT visit_id FROM hospital_prescriptions WHERE id = ?').get(prescId);
@@ -3775,28 +3813,31 @@ app.get('/api/hospital/billing/pending', (req, res) => {
              p.insurance_provider, p.insurance_policy_no, p.blood_group
       FROM hospital_visits v
       JOIN hospital_patients p ON v.patient_id = p.id
-      WHERE v.organization_id = ? AND (v.stage = 'billing' OR v.status = 'pending_payment')
+      WHERE (v.organization_id = ? OR v.organization_id = 1) AND (v.stage = 'billing' OR v.status = 'pending_payment')
       ORDER BY v.created_at DESC LIMIT 50
     `).all(orgId);
 
     const getItems = db.prepare(`
-      SELECT i.*, p.notes as presc_notes, p.doctor_name
+      SELECT i.*, p.prescribing_doctor as doctor_name
       FROM hospital_prescription_items i
       JOIN hospital_prescriptions p ON i.prescription_id = p.id
-      WHERE p.visit_id = ?
+      WHERE p.visit_id = ? AND i.status = 'dispensed'
     `);
 
     const result = visits.map(v => {
       const items = getItems.all(v.id);
       // Try to find drug price from medicines table or default reasonable estimate
       const itemized = items.map(it => {
-        let price = 100;
+        let price = 50;
         try {
-          const med = db.prepare('SELECT selling_price FROM medicines WHERE name LIKE ? LIMIT 1').get(`%${it.medication_name}%`);
-          if (med?.selling_price) price = med.selling_price;
+          const medName = it.medicine_name || it.medication_name || '';
+          const med = db.prepare('SELECT unit_price, pack_price FROM medicines WHERE brand_name LIKE ? OR molecule_name LIKE ? LIMIT 1').get(`%${medName}%`, `%${medName}%`);
+          if (med?.unit_price) price = Number(med.unit_price);
+          else if (med?.pack_price) price = Number(med.pack_price);
         } catch (e) {}
         return {
           ...it,
+          medication_name: it.medicine_name || it.medication_name || 'Medicine',
           unit_price: price,
           total_price: price * (it.quantity || 1)
         };
