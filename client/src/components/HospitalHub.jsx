@@ -173,7 +173,8 @@ export default function HospitalHub({
     insurance_provider: 'Cash',
     insurance_policy_no: '',
     blood_group: 'O+',
-    allergies: ''
+    allergies: '',
+    initial_stage: 'doctor'
   });
 
   const [triageForm, setTriageForm] = useState({
@@ -366,26 +367,30 @@ export default function HospitalHub({
       });
       const data = await res.json();
       if (res.ok && data.patient) {
+        const targetStage = newPatientForm.initial_stage || 'doctor';
         showToast(`Patient registered! OPD: ${data.patient.opd_number}`, 'success');
         setShowNewPatientModal(false);
-        // Automatically check-in to triage queue
+        // Automatically check-in to chosen department queue
         try {
           await authFetch('/api/hospital/visits', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ patient_id: data.patient.id, initial_stage: 'triage' })
+            body: JSON.stringify({ patient_id: data.patient.id, initial_stage: targetStage })
           });
         } catch (visitErr) {
-          console.warn('Auto-triage queue check-in fallback:', visitErr);
+          console.warn('Auto queue check-in fallback:', visitErr);
         }
         fetchQueue();
         fetchPatients();
         fetchHospitalStats();
+        if (targetStage === 'pharmacy') fetchPendingPrescriptions();
+        showToast(`Patient queued for ${targetStage === 'pharmacy' ? 'Pharmacy' : targetStage === 'triage' ? 'Nurse Triage' : 'Doctor Clinic'}!`, 'success');
         setNewPatientForm({
           full_name: '', age: '', gender: 'Male', phone: '',
           national_id: '', address: '', emergency_contact: '',
           insurance_provider: 'Cash', insurance_policy_no: '',
-          blood_group: 'O+', allergies: ''
+          blood_group: 'O+', allergies: '',
+          initial_stage: 'doctor'
         });
       } else {
         showToast(data.error || 'Failed to register patient', 'error');
@@ -398,17 +403,18 @@ export default function HospitalHub({
   };
 
   // 2. Check-in Existing Patient (Reception)
-  const handleCheckInPatient = async (patientId) => {
+  const handleCheckInPatient = async (patientId, targetStage = 'doctor') => {
     try {
       const res = await authFetch('/api/hospital/visits', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ patient_id: patientId, initial_stage: 'triage' })
+        body: JSON.stringify({ patient_id: patientId, initial_stage: targetStage })
       });
       if (res.ok) {
-        showToast('Patient queued for Triage', 'success');
+        showToast(`Patient queued for ${targetStage === 'pharmacy' ? 'Pharmacy' : targetStage === 'triage' ? 'Nurse Triage' : 'Doctor Clinic'}`, 'success');
         fetchQueue();
         fetchHospitalStats();
+        if (targetStage === 'pharmacy') fetchPendingPrescriptions();
       }
     } catch {
       showToast('Error checking in patient', 'error');
@@ -2240,6 +2246,45 @@ export default function HospitalHub({
                 />
               </div>
 
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Queue Patient Directly To:</label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNewPatientForm({ ...newPatientForm, initial_stage: 'doctor' })}
+                    className={`py-2 px-2 rounded-xl font-bold text-xs border transition ${
+                      newPatientForm.initial_stage === 'doctor'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    🩺 Doctor Clinic
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewPatientForm({ ...newPatientForm, initial_stage: 'pharmacy' })}
+                    className={`py-2 px-2 rounded-xl font-bold text-xs border transition ${
+                      newPatientForm.initial_stage === 'pharmacy'
+                        ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    💊 Pharmacy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewPatientForm({ ...newPatientForm, initial_stage: 'triage' })}
+                    className={`py-2 px-2 rounded-xl font-bold text-xs border transition ${
+                      newPatientForm.initial_stage === 'triage'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    🌡️ Nurse Triage
+                  </button>
+                </div>
+              </div>
+
               <div className="pt-3 border-t border-slate-100 dark:border-white/5 flex items-center justify-end space-x-2">
                 <button
                   type="button"
@@ -2254,7 +2299,7 @@ export default function HospitalHub({
                   className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold shadow-md shadow-blue-500/20 apple-press flex items-center space-x-2"
                 >
                   {submittingPatient && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{submittingPatient ? 'Registering...' : 'Register & Queue for Triage →'}</span>
+                  <span>{submittingPatient ? 'Registering...' : `Register & Queue for ${newPatientForm.initial_stage === 'pharmacy' ? 'Pharmacy' : newPatientForm.initial_stage === 'triage' ? 'Nurse Triage' : 'Doctor Clinic'} →`}</span>
                 </button>
               </div>
             </form>

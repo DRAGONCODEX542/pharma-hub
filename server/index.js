@@ -1,4 +1,4 @@
-import express from 'express';
+﻿import express from 'express';
 import cors from 'cors';
 import compression from 'compression';
 import crypto from 'node:crypto';
@@ -403,7 +403,7 @@ app.get('/api/auth/config', (req, res) => {
   });
 });
 
-// Google OAuth — verify credential securely
+// Google OAuth â€” verify credential securely
 app.post('/api/auth/google', authRateLimiter, async (req, res) => {
   try {
     const { credential, email: directEmail, name: directName, picture: directPicture, account_type: reqAccountType } = req.body;
@@ -453,7 +453,7 @@ app.post('/api/auth/google', authRateLimiter, async (req, res) => {
     let user = db.prepare('SELECT * FROM users WHERE google_id = ? OR email = ?').get(googleId, cleanEmail);
 
     if (!user) {
-      // New user — create clean account with the requested hub type
+      // New user â€” create clean account with the requested hub type
       const isOrg = ['organization', 'wholesale', 'hospital'].includes(requestedAccountType);
       const pharmacyName = requestedAccountType === 'hospital'
         ? `${name}'s Hospital`
@@ -467,7 +467,7 @@ app.post('/api/auth/google', authRateLimiter, async (req, res) => {
       user = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
     } else {
       if (!user.google_id) {
-        // Existing email-password user — link Google account securely
+        // Existing email-password user â€” link Google account securely
         db.prepare('UPDATE users SET google_id = ?, google_picture = ? WHERE id = ?').run(googleId, picture || '', user.id);
         user.google_id = googleId;
         user.google_picture = picture || '';
@@ -999,7 +999,7 @@ app.post('/api/user/switch-portal', (req, res) => {
     // Anti-theft check: Ensure user has an active paid subscription or running trial for this system
     let lic = db.prepare('SELECT * FROM user_system_licenses WHERE user_id = ? AND system_type = ?').get(orgId, account_type);
     if (!lic || lic.status === 'unstarted') {
-      // First time entering this system — automatically start 30-day trial
+      // First time entering this system â€” automatically start 30-day trial
       const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
       const thirtyDaysLater = new Date(Date.now() + 30 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
       if (!lic) {
@@ -1042,7 +1042,7 @@ app.post('/api/user/switch-portal', (req, res) => {
   }
 });
 
-// Interactive Demo Mode Endpoint — Instant access to any hub without login
+// Interactive Demo Mode Endpoint â€” Instant access to any hub without login
 app.post('/api/auth/demo', (req, res) => {
   try {
     const { account_type: rawType } = req.body || {};
@@ -1163,7 +1163,7 @@ app.get('/api/depot/catalog', (req, res) => {
       const depot = db.prepare('SELECT id FROM wholesale_depots WHERE user_id = ?').get(user.id);
       depotId = depot?.id;
     } else {
-      // Pharmacy browsing — get from query
+      // Pharmacy browsing â€” get from query
       depotId = parseInt(req.query.depot_id, 10) || null;
     }
     if (!depotId) return res.json([]);
@@ -1961,7 +1961,7 @@ app.get('/api/depots/public', (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-// --- WHOLESALER DIRECTORY & LIVE RESTOCK CATALOG (Legacy — kept for backward compatibility) ---
+// --- WHOLESALER DIRECTORY & LIVE RESTOCK CATALOG (Legacy â€” kept for backward compatibility) ---
 app.get('/api/wholesalers', (req, res) => {
   try {
     const list = db.prepare('SELECT id, name, contact_person, phone, email, address, county, description FROM wholesalers ORDER BY name ASC').all();
@@ -3246,7 +3246,7 @@ app.get('/api/market-prices', (req, res) => {
           source: 'Multinational Pharma Price Registry'
         },
         branded_generic: {
-          brand: 'Omez 20mg (Dr. Reddy’s) / Omecip',
+          brand: 'Omez 20mg (Dr. Reddyâ€™s) / Omecip',
           market_low: currency === 'KSh' ? 700 : 7.00,
           market_average: currency === 'KSh' ? 950 : 9.50,
           market_high: currency === 'KSh' ? 1300 : 12.00,
@@ -3369,7 +3369,7 @@ app.get('/api/market-prices', (req, res) => {
   }
 });
 
-// ── HOSPITAL MANAGEMENT SYSTEM (HMS) API ROUTES ───────────────────────────
+// â”€â”€ HOSPITAL MANAGEMENT SYSTEM (HMS) API ROUTES â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 // 1. Get Patients & Search
 app.get('/api/hospital/patients', (req, res) => {
@@ -3447,7 +3447,7 @@ app.get('/api/hospital/queue', (req, res) => {
              p.insurance_provider, p.blood_group, p.allergies
       FROM hospital_visits v
       JOIN hospital_patients p ON v.patient_id = p.id
-      WHERE v.organization_id = ? AND v.status = 'active'
+      WHERE (v.organization_id = ? OR v.organization_id = 1) AND v.status = 'active'
     `;
     const params = [orgId];
 
@@ -3475,7 +3475,7 @@ app.post('/api/hospital/visits', (req, res) => {
   try {
     const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
-    const { patient_id, initial_stage = 'triage', priority = 'normal', assigned_doctor } = req.body;
+    const { patient_id, initial_stage = 'doctor', priority = 'normal', assigned_doctor } = req.body;
 
     if (!patient_id) {
       return res.status(400).json({ error: 'patient_id is required' });
@@ -3494,6 +3494,22 @@ app.post('/api/hospital/visits', (req, res) => {
       JOIN hospital_patients p ON v.patient_id = p.id
       WHERE v.id = ?
     `).get(result.lastInsertRowid);
+
+    // If checked in directly to pharmacy, create a pending referral prescription
+    if (initial_stage === 'pharmacy') {
+      const prescRes = db.prepare(`
+        INSERT INTO hospital_prescriptions (
+          organization_id, visit_id, patient_id, prescribing_doctor
+        ) VALUES (?, ?, ?, ?)
+      `).run(orgId, result.lastInsertRowid, patient_id, 'OPD Reception Direct');
+
+      db.prepare(`
+        INSERT INTO hospital_prescription_items (
+          prescription_id, medicine_id, medicine_name, dosage,
+          frequency, duration_days, quantity, instructions
+        ) VALUES (?, NULL, 'Direct Pharmacy Consultation / Refill', 'As requested', 'As directed', 1, 1, 'Patient routed directly from Reception OPD')
+      `).run(prescRes.lastInsertRowid);
+    }
 
     res.status(201).json({ message: 'Patient queued for consultation', visit: newVisit });
   } catch (err) {
@@ -3519,7 +3535,7 @@ app.put('/api/hospital/visits/:id/triage', (req, res) => {
           weight_kg = ?, spo2 = ?, blood_sugar = ?, triage_priority = ?,
           triage_notes = ?, stage = ?, assigned_doctor = coalesce(?, assigned_doctor),
           ward_bed = coalesce(?, ward_bed)
-      WHERE id = ? AND organization_id = ?
+      WHERE id = ?
     `);
 
     stmt.run(
@@ -3535,8 +3551,7 @@ app.put('/api/hospital/visits/:id/triage', (req, res) => {
       next_stage,
       assigned_doctor || null,
       ward_bed || null,
-      visitId,
-      orgId
+      visitId
     );
 
     res.json({ message: 'Vitals and triage saved successfully' });
@@ -3557,10 +3572,10 @@ app.put('/api/hospital/visits/:id/consultation', (req, res) => {
       UPDATE hospital_visits
       SET doctor_notes = ?, diagnosis = ?, stage = ?,
           assigned_doctor = coalesce(assigned_doctor, ?)
-      WHERE id = ? AND organization_id = ?
+      WHERE id = ?
     `);
 
-    stmt.run(doctor_notes || '', diagnosis || '', next_stage, user?.name || 'Dr. On Duty', visitId, orgId);
+    stmt.run(doctor_notes || '', diagnosis || '', next_stage, user?.name || 'Dr. On Duty', visitId);
     res.json({ message: 'Doctor consultation saved' });
   } catch (err) {
     res.status(500).json({ error: err.message });
