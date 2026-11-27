@@ -748,7 +748,7 @@ export default function App() {
 
   // Authenticated fetch helper
   const authFetch = (url, options = {}) => {
-    const token = isDemoGuest ? null : localStorage.getItem('pharmahub_token');
+    const token = localStorage.getItem('pharmahub_token');
     const headers = { ...(options.headers || {}) };
     if (token) headers['Authorization'] = `Bearer ${token}`;
     return fetch(url, { ...options, headers });

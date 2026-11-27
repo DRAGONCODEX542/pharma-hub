@@ -146,6 +146,7 @@ export default function HospitalHub({
 
   // Modals
   const [showNewPatientModal, setShowNewPatientModal] = useState(false);
+  const [submittingPatient, setSubmittingPatient] = useState(false);
   const [showTriageModal, setShowTriageModal] = useState(false);
   const [showConsultModal, setShowConsultModal] = useState(false);
   const [showBillingModal, setShowBillingModal] = useState(false);
@@ -342,6 +343,7 @@ export default function HospitalHub({
       showToast('Patient full name is required', 'error');
       return;
     }
+    setSubmittingPatient(true);
     try {
       const res = await authFetch('/api/hospital/patients', {
         method: 'POST',
@@ -353,11 +355,15 @@ export default function HospitalHub({
         showToast(`Patient registered! OPD: ${data.patient.opd_number}`, 'success');
         setShowNewPatientModal(false);
         // Automatically check-in to triage queue
-        await authFetch('/api/hospital/visits', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ patient_id: data.patient.id, initial_stage: 'triage' })
-        });
+        try {
+          await authFetch('/api/hospital/visits', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ patient_id: data.patient.id, initial_stage: 'triage' })
+          });
+        } catch (visitErr) {
+          console.warn('Auto-triage queue check-in fallback:', visitErr);
+        }
         fetchQueue();
         fetchPatients();
         fetchHospitalStats();
@@ -370,8 +376,10 @@ export default function HospitalHub({
       } else {
         showToast(data.error || 'Failed to register patient', 'error');
       }
-    } catch {
-      showToast('Error registering patient', 'error');
+    } catch (err) {
+      showToast(err.message || 'Error registering patient', 'error');
+    } finally {
+      setSubmittingPatient(false);
     }
   };
 
@@ -2038,9 +2046,11 @@ export default function HospitalHub({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold shadow-md shadow-blue-500/20 apple-press"
+                  disabled={submittingPatient}
+                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold shadow-md shadow-blue-500/20 apple-press flex items-center space-x-2"
                 >
-                  Register & Queue for Triage &rarr;
+                  {submittingPatient && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{submittingPatient ? 'Registering...' : 'Register & Queue for Triage →'}</span>
                 </button>
               </div>
             </form>

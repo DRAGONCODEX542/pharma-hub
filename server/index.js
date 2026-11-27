@@ -83,6 +83,9 @@ function getAuthUser(req) {
   }
 }
 
+// Alias for backward compatibility across modules
+const getAuthenticatedUser = getAuthUser;
+
 // In-memory IP rate limiter for authentication endpoints
 const authRateLimits = new Map();
 function authRateLimiter(req, res, next) {
@@ -3371,7 +3374,7 @@ app.get('/api/market-prices', (req, res) => {
 // 1. Get Patients & Search
 app.get('/api/hospital/patients', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const search = req.query.q ? req.query.q.trim() : '';
 
@@ -3394,7 +3397,7 @@ app.get('/api/hospital/patients', (req, res) => {
 // 2. Register New Patient (Reception)
 app.post('/api/hospital/patients', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const {
       full_name, age, gender, phone, national_id, address,
@@ -3435,7 +3438,7 @@ app.post('/api/hospital/patients', (req, res) => {
 // 3. Hospital Queue (Triage, Doctor, Pharmacy, Lab, Completed)
 app.get('/api/hospital/queue', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const stage = req.query.stage; // optional filter
 
@@ -3470,7 +3473,7 @@ app.get('/api/hospital/queue', (req, res) => {
 // 4. Start New Visit / Check-in Patient (Reception sends to Triage or Doctor)
 app.post('/api/hospital/visits', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const { patient_id, initial_stage = 'triage', priority = 'normal', assigned_doctor } = req.body;
 
@@ -3501,7 +3504,7 @@ app.post('/api/hospital/visits', (req, res) => {
 // 5. Update Vitals & Triage (Nursing Station)
 app.put('/api/hospital/visits/:id/triage', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const visitId = req.params.id;
     const {
@@ -3545,7 +3548,7 @@ app.put('/api/hospital/visits/:id/triage', (req, res) => {
 // 6. Doctor Consultation Notes & Diagnosis
 app.put('/api/hospital/visits/:id/consultation', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const visitId = req.params.id;
     const { doctor_notes, diagnosis, next_stage = 'pharmacy' } = req.body;
@@ -3567,7 +3570,7 @@ app.put('/api/hospital/visits/:id/consultation', (req, res) => {
 // 7. Electronic Prescription (Doctor -> Pharmacy Direct Sync)
 app.post('/api/hospital/prescriptions', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const { visit_id, patient_id, items, prescribing_doctor } = req.body;
 
@@ -3623,7 +3626,7 @@ app.post('/api/hospital/prescriptions', (req, res) => {
 // 8. Get Pending Prescriptions for Pharmacy POS
 app.get('/api/hospital/prescriptions/pending', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
 
     const prescriptions = db.prepare(`
@@ -3658,7 +3661,7 @@ app.get('/api/hospital/prescriptions/pending', (req, res) => {
 // 9. Dispense / Fulfill Prescription in Hospital Pharmacy
 app.put('/api/hospital/prescriptions/:id/dispense', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const prescId = req.params.id;
 
@@ -3686,7 +3689,7 @@ app.put('/api/hospital/prescriptions/:id/dispense', (req, res) => {
 // 10. Lab Orders (Doctor -> Lab -> Doctor)
 app.post('/api/hospital/lab-orders', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const { visit_id, patient_id, test_name, clinical_indication } = req.body;
 
@@ -3718,7 +3721,7 @@ app.post('/api/hospital/lab-orders', (req, res) => {
 
 app.get('/api/hospital/lab-orders', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
 
     const orders = db.prepare(`
@@ -3737,7 +3740,7 @@ app.get('/api/hospital/lab-orders', (req, res) => {
 
 app.put('/api/hospital/lab-orders/:id/result', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const orderId = req.params.id;
     const { result_summary } = req.body;
@@ -3763,7 +3766,7 @@ app.put('/api/hospital/lab-orders/:id/result', (req, res) => {
 // 11. Hospital Billing & Cashier Endpoints
 app.get('/api/hospital/billing/pending', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
 
     // Get visits currently in billing stage or with dispensed prescriptions needing settlement
@@ -3819,7 +3822,7 @@ app.get('/api/hospital/billing/pending', (req, res) => {
 
 app.post('/api/hospital/billing/pay', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
     const { visit_id, payment_method, amount_paid, reference_code } = req.body;
 
@@ -3840,7 +3843,7 @@ app.post('/api/hospital/billing/pay', (req, res) => {
 
 app.get('/api/hospital/stats', (req, res) => {
   try {
-    const user = getAuthenticatedUser(req);
+    const user = getAuthUser(req);
     const orgId = user?.organization_id || user?.id || 1;
 
     const totalPatients = db.prepare('SELECT COUNT(*) as count FROM hospital_patients WHERE organization_id = ?').get(orgId)?.count || 0;
