@@ -526,6 +526,69 @@ export function initDatabase() {
         status TEXT DEFAULT 'reserved', -- 'reserved', 'checked_in', 'completed', 'cancelled'
         created_at TEXT DEFAULT (datetime('now'))
       );
+
+      CREATE TABLE IF NOT EXISTS hospital_expenses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        category TEXT DEFAULT 'Operating Expense',
+        description TEXT NOT NULL,
+        amount REAL NOT NULL DEFAULT 0,
+        payment_source TEXT DEFAULT 'Cash Drawer', -- 'Cash Drawer', 'M-Pesa Till', 'Bank Account', 'Petty Cash'
+        voucher_no TEXT,
+        recorded_by TEXT,
+        expense_date TEXT DEFAULT (date('now')),
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS hospital_vendor_bills (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        vendor_name TEXT NOT NULL,
+        category TEXT DEFAULT 'Drug & Medical Supplier',
+        invoice_ref TEXT,
+        items_bought TEXT,
+        total_amount REAL NOT NULL DEFAULT 0,
+        amount_paid REAL DEFAULT 0,
+        due_date TEXT,
+        status TEXT DEFAULT 'unpaid', -- 'unpaid', 'partial', 'paid'
+        payment_method TEXT,
+        paid_at TEXT,
+        notes TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS hospital_insurance_claims (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        visit_id INTEGER,
+        patient_id INTEGER,
+        patient_name TEXT NOT NULL,
+        opd_number TEXT,
+        insurance_provider TEXT NOT NULL,
+        policy_no TEXT,
+        gross_bill REAL DEFAULT 0,
+        patient_paid REAL DEFAULT 0,
+        claim_amount REAL DEFAULT 0,
+        status TEXT DEFAULT 'submitted', -- 'submitted', 'approved', 'settled', 'rejected'
+        settlement_ref TEXT,
+        settled_at TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS hospital_cash_reconciliations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        recon_date TEXT NOT NULL,
+        expected_cash REAL DEFAULT 0,
+        actual_cash REAL DEFAULT 0,
+        expected_mpesa REAL DEFAULT 0,
+        actual_mpesa REAL DEFAULT 0,
+        bank_deposited REAL DEFAULT 0,
+        variance REAL DEFAULT 0,
+        reconciled_by TEXT,
+        notes TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
     `);
   } catch (e) {
     console.error('Error creating hospital tables:', e);

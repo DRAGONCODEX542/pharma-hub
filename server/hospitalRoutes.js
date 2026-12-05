@@ -1211,8 +1211,13 @@ export function registerHospitalRoutes(app, { db, getAuthUser }) {
           let price = 50;
           try {
             const medName = it.medicine_name || '';
-            const med = db.prepare('SELECT unit_price, pack_price FROM medicines WHERE id = ? OR brand_name LIKE ? OR molecule_name LIKE ? LIMIT 1')
-              .get(it.medicine_id || -1, `%${medName}%`, `%${medName}%`);
+            const med = db.prepare(`
+              SELECT m.unit_price, m.pack_price
+              FROM medicines m
+              LEFT JOIN molecules mol ON m.molecule_id = mol.id
+              WHERE m.id = ? OR m.brand_name LIKE ? OR mol.name LIKE ?
+              LIMIT 1
+            `).get(it.medicine_id || -1, `%${medName}%`, `%${medName}%`);
             if (med?.unit_price) price = Number(med.unit_price);
             else if (med?.pack_price) price = Number(med.pack_price);
           } catch (e) {}
@@ -1293,7 +1298,8 @@ export function registerHospitalRoutes(app, { db, getAuthUser }) {
       if (!visit_id) return res.status(400).json({ error: 'visit_id is required' });
 
       const visit = db.prepare(`
-        SELECT v.*, p.full_name as patient_name, p.phone as patient_phone, p.opd_number
+        SELECT v.*, p.full_name as patient_name, p.phone as patient_phone, p.opd_number,
+               p.insurance_provider, p.insurance_policy_no
         FROM hospital_visits v
         JOIN hospital_patients p ON v.patient_id = p.id
         WHERE v.id = ?
@@ -1307,6 +1313,22 @@ export function registerHospitalRoutes(app, { db, getAuthUser }) {
             triage_notes = COALESCE(triage_notes, '') || ' | Paid: ' || ? || ' (' || ? || ')'
         WHERE id = ?
       `).run(Number(insurance_coverage_pct || 0), String(amount_paid || '0'), payment_method, visit_id);
+
+      // Auto-create Insurance Receivable Claim for the Accountant module when insurance covers part/all of bill
+      const insAmt = Number(insurance_covered_amount || 0);
+      if (insAmt > 0 && visit) {
+        const ptPaid = Number(amount_paid || 0);
+        db.prepare(`
+          INSERT INTO hospital_insurance_claims (
+            organization_id, visit_id, patient_id, patient_name, opd_number,
+            insurance_provider, policy_no, gross_bill, patient_paid, claim_amount, status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted')
+        `).run(
+          orgId, visit_id, visit.patient_id, visit.patient_name || 'OPD Patient', visit.opd_number || '',
+          visit.insurance_provider && visit.insurance_provider !== 'Cash' ? visit.insurance_provider : (payment_method || 'SHA / NHIF'),
+          visit.insurance_policy_no || '', ptPaid + insAmt, ptPaid, insAmt
+        );
+      }
 
       db.prepare("UPDATE hospital_visit_charges SET status = 'paid' WHERE visit_id = ?").run(visit_id);
       db.prepare(`
@@ -1765,6 +1787,378 @@ export function registerHospitalRoutes(app, { db, getAuthUser }) {
         returned_orders_count: returnedOrdersCount,
         today_visits_count: todayVisits.length
       });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // ── 13. COMPREHENSIVE ACCOUNTANT & FINANCE MODULE ───────────────────────────
+  app.get('/api/hospital/accounting/dashboard', (req, res) => {
+    try {
+      const user = getAuthUser(req);
+      const orgId = user?.organization_id || user?.id || 1;
+      const monthKey = req.query.month || new Date().toISOString().slice(0, 7);
+
+      // 1. Clinical Revenue by Department (for month + all-time/today)
+      const paidCharges = db.prepare(`
+        SELECT * FROM hospital_visit_charges
+        WHERE (organization_id = ? OR organization_id = 1) AND status = 'paid'
+          AND strftime('%Y-%m', created_at) = ?
+      `).all(orgId, monthKey);
+
+      const paidPharmOrders = db.prepare(`
+        SELECT * FROM hospital_pharmacy_orders
+        WHERE (organization_id = ? OR organization_id = 1) AND status = 'paid'
+          AND strftime('%Y-%m', COALESCE(paid_at, created_at)) = ?
+      `).all(orgId, monthKey);
+
+      const directSales = db.prepare(`
+        SELECT * FROM sales
+        WHERE (user_id = ? OR user_id = 1)
+          AND strftime('%Y-%m', created_at) = ?
+      `).all(orgId, monthKey);
+
+      const consultationRev = paidCharges.filter(c => c.category === 'Consultation').reduce((s, c) => s + Number(c.total_price || 0), 0);
+      const labImagingRev = paidCharges.filter(c => ['Lab Test', 'Imaging'].includes(c.category)).reduce((s, c) => s + Number(c.total_price || 0), 0);
+      const surgeryProcedureRev = paidCharges.filter(c => ['Surgery', 'Nursing Procedure'].includes(c.category)).reduce((s, c) => s + Number(c.total_price || 0), 0);
+      const wardBedRev = paidCharges.filter(c => c.category === 'Ward Bed').reduce((s, c) => s + Number(c.total_price || 0), 0);
+
+      // Combine direct POS pharmacy sales + hospital cashier pharmacy orders without double-counting
+      const pharmOrdersRev = paidPharmOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
+      const directSalesRev = directSales.reduce((s, x) => s + Number(x.total || 0), 0);
+      const pharmacyRev = Math.max(pharmOrdersRev, directSalesRev);
+
+      const totalRevenue = consultationRev + labImagingRev + surgeryProcedureRev + wardBedRev + pharmacyRev;
+
+      // Payment channel breakdown (today + month)
+      const channelMap = { Cash: 0, 'M-Pesa': 0, 'SHA / Insurance': 0, Other: 0 };
+      for (const o of paidPharmOrders) {
+        const m = (o.payment_method || 'Cash').toLowerCase();
+        if (m.includes('mpesa') || m.includes('m-pesa')) channelMap['M-Pesa'] += Number(o.total_amount || 0);
+        else if (m.includes('sha') || m.includes('nhif') || m.includes('insur')) channelMap['SHA / Insurance'] += Number(o.total_amount || 0);
+        else if (m.includes('cash')) channelMap.Cash += Number(o.total_amount || 0);
+        else channelMap.Other += Number(o.total_amount || 0);
+      }
+
+      // Today's expected Cashier Cash vs M-Pesa for Cash Drawer Reconciliation
+      const todayOrders = db.prepare(`
+        SELECT * FROM hospital_pharmacy_orders
+        WHERE (organization_id = ? OR organization_id = 1) AND status = 'paid'
+          AND date(COALESCE(paid_at, created_at)) = date('now')
+      `).all(orgId);
+      const todayDirectSales = db.prepare(`
+        SELECT * FROM sales WHERE (user_id = ? OR user_id = 1) AND date(created_at) = date('now')
+      `).all(orgId);
+
+      let expectedCashToday = 0;
+      let expectedMpesaToday = 0;
+      for (const s of [...todayOrders, ...todayDirectSales]) {
+        const amt = Number(s.total_amount ?? s.total ?? 0);
+        const m = (s.payment_method || 'cash').toLowerCase();
+        if (m.includes('mpesa') || m.includes('m-pesa')) expectedMpesaToday += amt;
+        else if (m.includes('cash')) expectedCashToday += amt;
+      }
+
+      // 2. Payroll Summary for Month
+      const staffRows = db.prepare(`
+        SELECT id, name, role, staff_title, specialty, department, monthly_salary
+        FROM users WHERE organization_id = ? OR id = ? ORDER BY id ASC
+      `).all(orgId, orgId);
+      const payrollRows = db.prepare(`
+        SELECT * FROM hospital_payroll
+        WHERE (organization_id = ? OR organization_id = 1) AND month_key = ?
+      `).all(orgId, monthKey);
+
+      const payrollDetailed = staffRows.map(st => {
+        const pr = payrollRows.find(p => Number(p.staff_id) === Number(st.id));
+        const base = Number(pr?.base_salary ?? st.monthly_salary ?? 0);
+        const allow = Number(pr?.allowances ?? 0);
+        const ded = Number(pr?.deductions ?? 0);
+        const net = pr ? Number(pr.net_pay) : Math.max(0, base + allow - ded);
+        return {
+          staff_id: st.id,
+          name: st.name,
+          role_label: st.specialty || st.staff_title || st.role,
+          department: st.department || 'General',
+          base_salary: base,
+          allowances: allow,
+          deductions: ded,
+          net_pay: net,
+          status: pr?.status || 'pending',
+          payment_method: pr?.payment_method || 'Bank / M-Pesa',
+          paid_at: pr?.paid_at || null,
+          notes: pr?.notes || ''
+        };
+      });
+
+      const payrollPaidTotal = payrollDetailed.filter(p => p.status === 'paid').reduce((s, p) => s + p.net_pay, 0);
+      const payrollPendingTotal = payrollDetailed.filter(p => p.status !== 'paid').reduce((s, p) => s + p.net_pay, 0);
+
+      // 3. Operating Expenses
+      const expenses = db.prepare(`
+        SELECT * FROM hospital_expenses
+        WHERE (organization_id = ? OR organization_id = 1)
+        ORDER BY expense_date DESC, id DESC LIMIT 100
+      `).all(orgId);
+      const monthExpensesTotal = expenses
+        .filter(e => (e.expense_date || e.created_at || '').startsWith(monthKey))
+        .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+      // 4. Vendor / Supplier Bills (Accounts Payable)
+      const vendorBills = db.prepare(`
+        SELECT * FROM hospital_vendor_bills
+        WHERE (organization_id = ? OR organization_id = 1)
+        ORDER BY created_at DESC LIMIT 100
+      `).all(orgId);
+      const unpaidVendorTotal = vendorBills
+        .filter(b => b.status !== 'paid')
+        .reduce((s, b) => s + Math.max(0, Number(b.total_amount || 0) - Number(b.amount_paid || 0)), 0);
+
+      // 5. "What Was Bought" Unified Purchase Audit Feed (Drug Batches + Non-Drug Supply Restocks + Vendor Bills)
+      const supplyRestocks = db.prepare(`
+        SELECT l.*, s.unit, s.unit_cost, s.category
+        FROM hospital_supply_logs l
+        LEFT JOIN hospital_supplies s ON l.supply_id = s.id
+        WHERE (l.organization_id = ? OR l.organization_id = 1) AND l.action = 'restock'
+        ORDER BY l.created_at DESC LIMIT 50
+      `).all(orgId).map(r => ({
+        id: `sup-${r.id}`,
+        source: 'Hospital Supplies Store',
+        item_name: r.item_name,
+        category: r.category || 'Consumable / Tool',
+        quantity_label: `+${r.quantity_change} ${r.unit || 'units'}`,
+        estimated_cost: Number(r.quantity_change || 0) * Number(r.unit_cost || 0),
+        buyer_or_vendor: r.staff_name || 'Store Keeper',
+        date: r.created_at
+      }));
+
+      const drugBatchesBought = db.prepare(`
+        SELECT b.*, m.brand_name, mol.name as molecule_name, m.strength
+        FROM batches b
+        JOIN medicines m ON b.medicine_id = m.id
+        LEFT JOIN molecules mol ON m.molecule_id = mol.id
+        WHERE b.user_id = ? OR b.user_id = -1
+        ORDER BY b.id DESC LIMIT 40
+      `).all(orgId).map(b => ({
+        id: `batch-${b.id}`,
+        source: 'Pharmacy Drug Purchase',
+        item_name: `${b.brand_name || b.molecule_name} (${b.batch_number})`,
+        category: 'Pharmaceuticals',
+        quantity_label: `${b.packs_received} packs`,
+        estimated_cost: Number(b.packs_received || 0) * Number(b.cost_price_per_pack || 0),
+        buyer_or_vendor: b.supplier || 'Wholesale Distributor',
+        date: b.received_date
+      }));
+
+      const billPurchases = vendorBills.map(vb => ({
+        id: `bill-${vb.id}`,
+        source: 'Supplier Invoice (AP)',
+        item_name: vb.items_bought || vb.invoice_ref || vb.category,
+        category: vb.category,
+        quantity_label: vb.status.toUpperCase(),
+        estimated_cost: Number(vb.total_amount || 0),
+        buyer_or_vendor: vb.vendor_name,
+        date: vb.created_at
+      }));
+
+      const purchasesFeed = [...billPurchases, ...supplyRestocks, ...drugBatchesBought]
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+      // 6. Insurance Claims & Receivables
+      const claims = db.prepare(`
+        SELECT * FROM hospital_insurance_claims
+        WHERE (organization_id = ? OR organization_id = 1)
+        ORDER BY created_at DESC LIMIT 80
+      `).all(orgId);
+      const pendingClaimsTotal = claims.filter(c => c.status !== 'settled').reduce((s, c) => s + Number(c.claim_amount || 0), 0);
+
+      // 7. Reconciliations
+      const reconciliations = db.prepare(`
+        SELECT * FROM hospital_cash_reconciliations
+        WHERE (organization_id = ? OR organization_id = 1)
+        ORDER BY recon_date DESC, id DESC LIMIT 30
+      `).all(orgId);
+
+      // 8. P&L & Tax Summary
+      const totalOutflows = payrollPaidTotal + monthExpensesTotal;
+      const netProfit = totalRevenue - totalOutflows;
+      const taxSummary = {
+        taxable_pharmacy_sales: pharmacyRev,
+        exempt_clinical_services: consultationRev + labImagingRev + surgeryProcedureRev + wardBedRev,
+        estimated_withholding_on_payroll: Math.round(payrollPaidTotal * 0.05),
+        recorded_input_expenses: monthExpensesTotal
+      };
+
+      res.json({
+        month_key: monthKey,
+        pnl: {
+          total_revenue: totalRevenue,
+          consultation_rev: consultationRev,
+          lab_imaging_rev: labImagingRev,
+          surgery_procedure_rev: surgeryProcedureRev,
+          ward_bed_rev: wardBedRev,
+          pharmacy_rev: pharmacyRev,
+          payroll_paid: payrollPaidTotal,
+          payroll_pending: payrollPendingTotal,
+          operating_expenses: monthExpensesTotal,
+          total_outflows: totalOutflows,
+          net_profit: netProfit,
+          unpaid_vendor_bills: unpaidVendorTotal,
+          pending_insurance_claims: pendingClaimsTotal
+        },
+        payment_channels: channelMap,
+        today_drawer: {
+          expected_cash: expectedCashToday,
+          expected_mpesa: expectedMpesaToday
+        },
+        payroll: payrollDetailed,
+        expenses,
+        vendor_bills: vendorBills,
+        purchases_feed: purchasesFeed,
+        insurance_claims: claims,
+        reconciliations,
+        tax_summary: taxSummary
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/hospital/accounting/expenses', (req, res) => {
+    try {
+      const user = getAuthUser(req);
+      const orgId = user?.organization_id || user?.id || 1;
+      const { category = 'Operating Expense', description, amount, payment_source = 'Cash Drawer', voucher_no = '', expense_date } = req.body;
+      if (!description || !amount) return res.status(400).json({ error: 'Description and amount are required' });
+
+      const ins = db.prepare(`
+        INSERT INTO hospital_expenses (organization_id, category, description, amount, payment_source, voucher_no, recorded_by, expense_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(orgId, category, description.trim(), Number(amount), payment_source, voucher_no, user?.name || 'Accountant', expense_date || new Date().toISOString().slice(0, 10));
+
+      res.status(201).json({ success: true, id: ins.lastInsertRowid });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/hospital/accounting/expenses/:id', (req, res) => {
+    try {
+      db.prepare('DELETE FROM hospital_expenses WHERE id = ?').run(req.params.id);
+      res.json({ success: true });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/hospital/accounting/vendor-bills', (req, res) => {
+    try {
+      const user = getAuthUser(req);
+      const orgId = user?.organization_id || user?.id || 1;
+      const { vendor_name, category = 'Drug & Medical Supplier', invoice_ref = '', items_bought = '', total_amount, due_date = '', notes = '' } = req.body;
+      if (!vendor_name || !total_amount) return res.status(400).json({ error: 'Vendor name and total amount required' });
+
+      const ins = db.prepare(`
+        INSERT INTO hospital_vendor_bills (organization_id, vendor_name, category, invoice_ref, items_bought, total_amount, due_date, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(orgId, vendor_name.trim(), category, invoice_ref, items_bought, Number(total_amount), due_date, notes);
+
+      res.status(201).json({ success: true, id: ins.lastInsertRowid });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/hospital/accounting/vendor-bills/:id/pay', (req, res) => {
+    try {
+      const user = getAuthUser(req);
+      const orgId = user?.organization_id || user?.id || 1;
+      const billId = req.params.id;
+      const { payment_method = 'Bank Transfer' } = req.body || {};
+
+      const bill = db.prepare('SELECT * FROM hospital_vendor_bills WHERE id = ?').get(billId);
+      if (!bill) return res.status(404).json({ error: 'Vendor bill not found' });
+
+      db.prepare(`
+        UPDATE hospital_vendor_bills
+        SET status = 'paid', amount_paid = total_amount, payment_method = ?, paid_at = datetime('now')
+        WHERE id = ?
+      `).run(payment_method, billId);
+
+      // Log corresponding expense outflow automatically
+      db.prepare(`
+        INSERT INTO hospital_expenses (organization_id, category, description, amount, payment_source, voucher_no, recorded_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(orgId, bill.category || 'Supplier Payment', `Paid ${bill.vendor_name}: ${bill.items_bought || bill.invoice_ref || 'Supplier Bill'}`, bill.total_amount, payment_method, bill.invoice_ref || `AP-${billId}`, user?.name || 'Accountant');
+
+      res.json({ success: true, message: `Paid ${bill.vendor_name} bill!` });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.put('/api/hospital/accounting/claims/:id/settle', (req, res) => {
+    try {
+      const { settlement_ref = '' } = req.body || {};
+      db.prepare(`
+        UPDATE hospital_insurance_claims
+        SET status = 'settled', settlement_ref = ?, settled_at = datetime('now')
+        WHERE id = ?
+      `).run(settlement_ref, req.params.id);
+      res.json({ success: true, message: 'Insurance claim marked as settled' });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/hospital/accounting/reconciliations', (req, res) => {
+    try {
+      const user = getAuthUser(req);
+      const orgId = user?.organization_id || user?.id || 1;
+      const { recon_date, expected_cash = 0, actual_cash = 0, expected_mpesa = 0, actual_mpesa = 0, bank_deposited = 0, notes = '' } = req.body;
+      const variance = (Number(actual_cash) + Number(actual_mpesa)) - (Number(expected_cash) + Number(expected_mpesa));
+
+      const ins = db.prepare(`
+        INSERT INTO hospital_cash_reconciliations (
+          organization_id, recon_date, expected_cash, actual_cash, expected_mpesa, actual_mpesa, bank_deposited, variance, reconciled_by, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(orgId, recon_date || new Date().toISOString().slice(0, 10), Number(expected_cash), Number(actual_cash), Number(expected_mpesa), Number(actual_mpesa), Number(bank_deposited), variance, user?.name || 'Accountant', notes);
+
+      res.status(201).json({ success: true, id: ins.lastInsertRowid, variance });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/hospital/hr/payroll/pay-all', (req, res) => {
+    try {
+      const user = getAuthUser(req);
+      const orgId = user?.organization_id || user?.id || 1;
+      const { month_key = new Date().toISOString().slice(0, 7), payment_method = 'Bank EFT / M-Pesa Bulk' } = req.body || {};
+
+      const staffRows = db.prepare('SELECT id, name, monthly_salary FROM users WHERE organization_id = ? OR id = ?').all(orgId, orgId);
+      let paidCount = 0;
+      const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+      for (const s of staffRows) {
+        const existing = db.prepare('SELECT * FROM hospital_payroll WHERE organization_id = ? AND staff_id = ? AND month_key = ?').get(orgId, s.id, month_key);
+        const base = Number(existing?.base_salary ?? s.monthly_salary ?? 0);
+        const allow = Number(existing?.allowances ?? 0);
+        const ded = Number(existing?.deductions ?? 0);
+        const net = Math.max(0, base + allow - ded);
+
+        if ((!existing || existing.status !== 'paid') && net > 0) {
+          db.prepare(`
+            INSERT INTO hospital_payroll (organization_id, staff_id, month_key, base_salary, allowances, deductions, net_pay, status, payment_method, paid_at, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, 'Bulk payroll run by Accountant')
+            ON CONFLICT(organization_id, staff_id, month_key)
+            DO UPDATE SET status = 'paid', payment_method = excluded.payment_method, paid_at = excluded.paid_at, net_pay = excluded.net_pay
+          `).run(orgId, s.id, month_key, base, allow, ded, net, payment_method, nowStr);
+          paidCount++;
+        }
+      }
+
+      res.json({ success: true, paid_count: paidCount, message: `Settled salaries for ${paidCount} staff members!` });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }

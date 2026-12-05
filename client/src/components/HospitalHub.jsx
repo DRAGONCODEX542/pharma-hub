@@ -30,7 +30,8 @@ import {
   Package,
   RotateCcw,
   KeyRound,
-  Lock
+  Lock,
+  Calculator
 } from 'lucide-react';
 import SoloPOS from './SoloPOS';
 import {
@@ -47,6 +48,7 @@ import ClinicalWorkspace from './hospital/ClinicalWorkspace';
 import HRAndRosterTab from './hospital/HRAndRosterTab';
 import SuppliesAndServicesTab from './hospital/SuppliesAndServicesTab';
 import AdminCommandCenter from './hospital/AdminCommandCenter';
+import AccountingTab from './hospital/AccountingTab';
 
 export { HOSPITAL_ROLE_PRESETS };
 
@@ -1116,6 +1118,7 @@ export default function HospitalHub({
     { id: 'doctor', label: 'Doctor Clinic (EHR)', icon: Stethoscope, badge: doctorWaiting.length > 0 ? doctorWaiting.length : null, badgeColor: 'bg-blue-500' },
     { id: 'pharmacy', label: 'Hospital Pharmacy', icon: Pill, badge: totalPharmacyBadge > 0 ? totalPharmacyBadge : null, badgeColor: returnedOrders.length > 0 ? 'bg-rose-500' : 'bg-purple-500' },
     { id: 'billing', label: 'Cashier & Billing', icon: DollarSign, badge: totalCashierBadge > 0 ? totalCashierBadge : null, badgeColor: 'bg-amber-500' },
+    { id: 'accounting', label: 'Accounting & Finance', icon: Calculator, badge: null },
     { id: 'supplies_services', label: 'Services & Supplies Store', icon: Package, badge: null },
     { id: 'hr', label: 'HR & Duty Roster', icon: Calendar, badge: null },
     { id: 'staff', label: 'Staff Directory', icon: Users, badge: null },
@@ -2033,6 +2036,15 @@ export default function HospitalHub({
                 )}
               </div>
             </div>
+          )}
+
+          {/* ACCOUNTANT & FINANCE CONTROL SUITE */}
+          {activeTab === 'accounting' && (
+            <AccountingTab
+              authFetch={authFetch}
+              showToast={showToast}
+              currency={curr}
+            />
           )}
 
           {/* SERVICES TARIFF & NON-DRUG SUPPLIES STORE */}

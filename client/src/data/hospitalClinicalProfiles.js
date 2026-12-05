@@ -334,6 +334,13 @@ export const HOSPITAL_ROLE_PRESETS = [
     desc: 'Staff timetable/roster planner, daily attendance tracking, payroll status & live patient census'
   },
   {
+    id: 'accountant',
+    label: '📊 Hospital Accountant & Finance',
+    role: 'accountant',
+    title: 'Hospital Accountant',
+    desc: 'Manage company finances, Profit & Loss, pay staff salaries, check purchases/AP, insurance claims & tax'
+  },
+  {
     id: 'store_manager',
     label: '🧰 Hospital Supplies & Store Keeper',
     role: 'store_manager',
@@ -382,6 +389,7 @@ export const HOSPITAL_SIDEBAR_MODULES = [
   { id: 'doctor', label: 'Doctor Clinic (EHR)' },
   { id: 'pharmacy', label: 'Hospital Pharmacy' },
   { id: 'billing', label: 'Cashier & Billing' },
+  { id: 'accounting', label: 'Accounting & Finance' },
   { id: 'supplies_services', label: 'Services & Supplies Store' },
   { id: 'hr', label: 'HR & Duty Roster' },
   { id: 'staff', label: 'Staff Directory' },
@@ -399,6 +407,8 @@ export function getVisibleTabsForRole(role) {
       return ['pharmacy'];
     case 'cashier':
       return ['billing'];
+    case 'accountant':
+      return ['accounting'];
     case 'receptionist':
       return ['reception'];
     case 'hr_officer':
@@ -407,7 +417,7 @@ export function getVisibleTabsForRole(role) {
       return ['supplies_services'];
     case 'admin':
     default:
-      return ['admin_command', 'reception', 'triage', 'doctor', 'pharmacy', 'billing', 'supplies_services', 'hr', 'staff', 'settings'];
+      return ['admin_command', 'reception', 'triage', 'doctor', 'pharmacy', 'billing', 'accounting', 'supplies_services', 'hr', 'staff', 'settings'];
   }
 }
 
