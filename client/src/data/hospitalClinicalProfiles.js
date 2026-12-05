@@ -375,21 +375,34 @@ export function getNurseProfile(specialtyName) {
   );
 }
 
+export const HOSPITAL_SIDEBAR_MODULES = [
+  { id: 'admin_command', label: 'Admin Command Center' },
+  { id: 'reception', label: 'Reception & OPD' },
+  { id: 'triage', label: 'Nursing Station' },
+  { id: 'doctor', label: 'Doctor Clinic (EHR)' },
+  { id: 'pharmacy', label: 'Hospital Pharmacy' },
+  { id: 'billing', label: 'Cashier & Billing' },
+  { id: 'supplies_services', label: 'Services & Supplies Store' },
+  { id: 'hr', label: 'HR & Duty Roster' },
+  { id: 'staff', label: 'Staff Directory' },
+  { id: 'settings', label: 'Hospital Settings' }
+];
+
 export function getVisibleTabsForRole(role) {
   const norm = normalizeHospitalRole(role);
   switch (norm) {
     case 'doctor':
-      return ['doctor', 'reception'];
+      return ['doctor'];
     case 'nurse':
-      return ['triage', 'reception'];
+      return ['triage'];
     case 'pharmacist':
       return ['pharmacy'];
     case 'cashier':
       return ['billing'];
     case 'receptionist':
-      return ['reception', 'billing'];
+      return ['reception'];
     case 'hr_officer':
-      return ['hr', 'staff', 'reception'];
+      return ['hr', 'staff'];
     case 'store_manager':
       return ['supplies_services'];
     case 'admin':
@@ -398,7 +411,24 @@ export function getVisibleTabsForRole(role) {
   }
 }
 
-export function getDefaultTabForRole(role) {
+export function getEffectiveVisibleTabs(operator) {
+  if (!operator) return [];
+  const norm = normalizeHospitalRole(operator.role);
+  if (norm === 'admin') {
+    return getVisibleTabsForRole('admin');
+  }
+  const validIds = new Set(HOSPITAL_SIDEBAR_MODULES.map(m => m.id));
+  const custom = operator.allowed_departments;
+  if (Array.isArray(custom) && custom.length > 0 && !custom.includes('All')) {
+    const filtered = custom.filter(id => validIds.has(id));
+    if (filtered.length > 0) return filtered;
+  }
+  return getVisibleTabsForRole(operator.role);
+}
+
+export function getDefaultTabForRole(role, operator = null) {
+  const allowed = operator ? getEffectiveVisibleTabs(operator) : getVisibleTabsForRole(role);
+  if (allowed.length > 0) return allowed[0];
   const norm = normalizeHospitalRole(role);
   switch (norm) {
     case 'doctor': return 'doctor';

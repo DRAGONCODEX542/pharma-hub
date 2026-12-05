@@ -37,7 +37,9 @@ import {
   DOCTOR_SPECIALTIES,
   NURSE_SPECIALTIES,
   HOSPITAL_ROLE_PRESETS,
+  HOSPITAL_SIDEBAR_MODULES,
   getVisibleTabsForRole,
+  getEffectiveVisibleTabs,
   getDefaultTabForRole,
   normalizeHospitalRole
 } from '../data/hospitalClinicalProfiles';
@@ -58,24 +60,48 @@ export default function HospitalHub({
   handleSwitchAccountType,
   setShowSubscriptionModal
 }) {
-  // Active station operator (allows shared terminal PIN switching & role-focused workspace)
-  const [activeOperator, setActiveOperator] = useState(currentUser);
+  const facilityOrgId = currentUser?.organization_id || currentUser?.id || 1;
+  const lockStorageKey = `hosp_station_locked_${facilityOrgId}`;
+  const opStorageKey = `hosp_station_operator_${facilityOrgId}`;
+
+  // Persisted Workstation Lock & Active Staff Operator (hospital stays logged into PC!)
+  const [isStationLocked, setIsStationLocked] = useState(() => {
+    try { return localStorage.getItem(lockStorageKey) === 'true'; } catch { return false; }
+  });
+
+  const [activeOperator, setActiveOperator] = useState(() => {
+    try {
+      const savedOp = localStorage.getItem(opStorageKey);
+      if (savedOp) return JSON.parse(savedOp);
+    } catch {}
+    return currentUser;
+  });
+
   useEffect(() => {
-    if (currentUser) setActiveOperator(currentUser);
+    if (currentUser && !isStationLocked && !localStorage.getItem(opStorageKey)) {
+      setActiveOperator(currentUser);
+    }
   }, [currentUser?.id]);
 
-  const isHospitalAdmin = ['admin', 'superadmin'].includes(activeOperator?.role);
-  const visibleTabIds = useMemo(() => getVisibleTabsForRole(activeOperator?.role), [activeOperator?.role]);
+  // Station Lock Screen PIN Pad states
+  const [lockPinInput, setLockPinInput] = useState('');
+  const [lockAdminMode, setLockAdminMode] = useState(false);
+  const [lockAdminPassword, setLockAdminPassword] = useState('');
+  const [unlockingStation, setUnlockingStation] = useState(false);
+  const [isAdminPreviewing, setIsAdminPreviewing] = useState(false);
 
-  const [activeTab, setActiveTab] = useState(() => getDefaultTabForRole(currentUser?.role));
+  const isHospitalAdmin = ['admin', 'superadmin'].includes(activeOperator?.role);
+  const visibleTabIds = useMemo(() => getEffectiveVisibleTabs(activeOperator), [activeOperator]);
+
+  const [activeTab, setActiveTab] = useState(() => getDefaultTabForRole(activeOperator?.role || currentUser?.role, activeOperator || currentUser));
   const [loading, setLoading] = useState(false);
 
-  // Switch active tab automatically when activeOperator role changes
+  // Switch active tab automatically when activeOperator or their allowed tabs change
   useEffect(() => {
-    if (!visibleTabIds.includes(activeTab)) {
-      setActiveTab(getDefaultTabForRole(activeOperator?.role));
+    if (activeOperator && !visibleTabIds.includes(activeTab)) {
+      setActiveTab(getDefaultTabForRole(activeOperator?.role, activeOperator));
     }
-  }, [activeOperator?.role, visibleTabIds]);
+  }, [activeOperator, visibleTabIds]);
 
   // Core Data States
   const [queue, setQueue] = useState([]);
@@ -164,7 +190,8 @@ export default function HospitalHub({
   const [staffForm, setStaffForm] = useState({
     name: '', email: '', phone: '', role: 'doctor',
     staff_title: 'Hospital Doctor', specialty: 'General Practitioner',
-    department: 'Outpatient (OPD)', monthly_salary: 0, password: '', pin_code: ''
+    department: 'Outpatient (OPD)', monthly_salary: 0, password: '', pin_code: '',
+    allowed_departments: getVisibleTabsForRole('doctor')
   });
 
   const [facilitySettings, setFacilitySettings] = useState({
@@ -332,7 +359,81 @@ export default function HospitalHub({
 
   // --- ACTIONS ---
 
-  // Switch active station operator via 4-digit PIN
+  // Lock Workstation (Staff logs out of shared terminal while hospital account stays connected)
+  const handleLockStation = async () => {
+    try {
+      if (activeOperator?.name) {
+        await authFetch('/api/auth/station-logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            staff_id: activeOperator.id,
+            staff_name: activeOperator.name,
+            staff_role: activeOperator.specialty || activeOperator.staff_title || activeOperator.role
+          })
+        }).catch(() => {});
+      }
+    } finally {
+      try {
+        localStorage.setItem(lockStorageKey, 'true');
+        localStorage.removeItem(opStorageKey);
+      } catch {}
+      setLockPinInput('');
+      setLockAdminPassword('');
+      setLockAdminMode(false);
+      setIsAdminPreviewing(false);
+      setIsStationLocked(true);
+      showToast('Station locked — enter staff PIN to unlock', 'info');
+    }
+  };
+
+  // Unlock Workstation via Staff PIN (or Primary Admin Password fallback)
+  const handleUnlockStation = async (e) => {
+    if (e) e.preventDefault();
+    if (!lockAdminMode && !lockPinInput.trim()) {
+      showToast('Enter your 4-digit staff PIN', 'error');
+      return;
+    }
+    if (lockAdminMode && !lockAdminPassword.trim()) {
+      showToast('Enter facility administrator password', 'error');
+      return;
+    }
+    setUnlockingStation(true);
+    try {
+      const payload = lockAdminMode
+        ? { target_staff_id: 'admin', admin_password: lockAdminPassword.trim() }
+        : { pin: lockPinInput.trim() };
+
+      const res = await authFetch('/api/auth/station-switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (res.ok && data.operator) {
+        try {
+          localStorage.setItem(lockStorageKey, 'false');
+          localStorage.setItem(opStorageKey, JSON.stringify(data.operator));
+        } catch {}
+        setActiveOperator(data.operator);
+        setActiveTab(getDefaultTabForRole(data.operator.role, data.operator));
+        setIsStationLocked(false);
+        setLockPinInput('');
+        setLockAdminPassword('');
+        setLockAdminMode(false);
+        showToast(`Welcome, ${data.operator.name} (${data.operator.specialty || data.operator.staff_title})`, 'success');
+      } else {
+        showToast(data.error || 'Incorrect PIN or credentials', 'error');
+        setLockPinInput('');
+      }
+    } catch {
+      showToast('Failed to unlock workstation', 'error');
+    } finally {
+      setUnlockingStation(false);
+    }
+  };
+
+  // Switch active station operator via 4-digit PIN (while already unlocked)
   const handleSwitchOperatorByPin = async (e) => {
     e.preventDefault();
     if (!switchPinInput.trim()) return;
@@ -344,7 +445,13 @@ export default function HospitalHub({
       });
       const data = await res.json();
       if (res.ok && data.operator) {
+        try {
+          localStorage.setItem(lockStorageKey, 'false');
+          localStorage.setItem(opStorageKey, JSON.stringify(data.operator));
+        } catch {}
         setActiveOperator(data.operator);
+        setActiveTab(getDefaultTabForRole(data.operator.role, data.operator));
+        setIsAdminPreviewing(false);
         setShowOperatorSwitchModal(false);
         setSwitchPinInput('');
         showToast(`Switched station to ${data.operator.name} (${data.operator.specialty || data.operator.staff_title})`, 'success');
@@ -874,6 +981,9 @@ export default function HospitalHub({
           monthly_salary: Number(staffForm.monthly_salary || 0),
           password: staffForm.password || undefined,
           pin_code: staffForm.pin_code || undefined,
+          allowed_departments: Array.isArray(staffForm.allowed_departments) && staffForm.allowed_departments.length > 0
+            ? staffForm.allowed_departments
+            : getVisibleTabsForRole(staffForm.role),
           permissions: ['hospital', 'pos']
         })
       });
@@ -885,7 +995,8 @@ export default function HospitalHub({
         setStaffForm({
           name: '', email: '', phone: '', role: 'doctor',
           staff_title: 'Hospital Doctor', specialty: 'General Practitioner',
-          department: 'Outpatient (OPD)', monthly_salary: 0, password: '', pin_code: ''
+          department: 'Outpatient (OPD)', monthly_salary: 0, password: '', pin_code: '',
+          allowed_departments: getVisibleTabsForRole('doctor')
         });
         fetchStaff();
       } else {
@@ -925,6 +1036,109 @@ export default function HospitalHub({
   ];
 
   const navTabs = allNavTabs.filter(t => visibleTabIds.includes(t.id));
+
+  // WORKSTATION STAFF LOCK SCREEN (Hospital facility remains connected to PC; staff unlocks via personal PIN)
+  if (isStationLocked) {
+    return (
+      <div className={`min-h-screen flex items-center justify-center p-4 transition-colors duration-300 ${
+        isDarkMode ? 'dark bg-slate-950 text-slate-100' : 'bg-gradient-to-br from-slate-100 via-blue-50 to-cyan-50 text-slate-900'
+      }`}>
+        <div className="w-full max-w-md rounded-3xl p-7 bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200 dark:border-blue-500/20 shadow-2xl space-y-6 text-center">
+          <div className="space-y-2">
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 via-cyan-500 to-sky-400 text-white flex items-center justify-center mx-auto shadow-lg shadow-blue-500/30">
+              <Lock className="w-7 h-7" />
+            </div>
+            <h2 className="text-xl font-black tracking-tight">{facilitySettings.name}</h2>
+            <p className="text-xs font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider">
+              {facilitySettings.mfl_code} &bull; Terminal Locked
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              This hospital workstation stays connected. Enter your personal 4-digit staff PIN to open only your assigned modules.
+            </p>
+          </div>
+
+          <form onSubmit={handleUnlockStation} className="space-y-4">
+            {!lockAdminMode ? (
+              <>
+                <input
+                  type="password"
+                  maxLength="4"
+                  autoFocus
+                  placeholder="••••"
+                  value={lockPinInput}
+                  onChange={e => setLockPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  className="w-full py-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border-2 border-blue-500/30 focus:border-blue-500 outline-none text-center font-mono text-3xl font-black tracking-[0.6em]"
+                />
+
+                {/* Touch-friendly Numeric Keypad */}
+                <div className="grid grid-cols-3 gap-2 text-base font-black">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'Clear', '0', '⌫'].map(key => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        if (key === 'Clear') setLockPinInput('');
+                        else if (key === '⌫') setLockPinInput(p => p.slice(0, -1));
+                        else if (lockPinInput.length < 4) setLockPinInput(p => p + key);
+                      }}
+                      className="py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 active:scale-95 transition text-sm"
+                    >
+                      {key}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <input
+                type="password"
+                autoFocus
+                placeholder="Enter Facility Admin Password"
+                value={lockAdminPassword}
+                onChange={e => setLockAdminPassword(e.target.value)}
+                className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-sm text-center font-bold"
+              />
+            )}
+
+            <button
+              type="submit"
+              disabled={unlockingStation}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white font-black text-sm shadow-lg shadow-blue-500/25 transition"
+            >
+              {unlockingStation ? 'Verifying Credentials...' : lockAdminMode ? 'Unlock as Administrator →' : 'Unlock My Workspace →'}
+            </button>
+          </form>
+
+          <div className="pt-2 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-[11px]">
+            <button
+              type="button"
+              onClick={() => {
+                setLockAdminMode(!lockAdminMode);
+                setLockPinInput('');
+                setLockAdminPassword('');
+              }}
+              className="text-blue-600 dark:text-blue-400 font-bold hover:underline"
+            >
+              {lockAdminMode ? '← Back to Staff PIN Pad' : 'Admin Password Unlock'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  localStorage.removeItem(lockStorageKey);
+                  localStorage.removeItem(opStorageKey);
+                } catch {}
+                handleLogout();
+              }}
+              className="text-rose-500 font-bold hover:underline"
+            >
+              Disconnect Facility PC
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`flex h-screen font-sans overflow-hidden transition-colors duration-300 ${
@@ -996,7 +1210,7 @@ export default function HospitalHub({
         <div className={`p-3 border-t space-y-1.5 ${isDarkMode ? 'border-blue-500/15 bg-blue-950/20' : 'border-slate-200 bg-slate-50/70'}`}>
           <div className="p-2.5 rounded-xl bg-white dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.06]">
             <div className="flex items-center justify-between">
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Active Operator</p>
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Active Staff</p>
               <button
                 type="button"
                 onClick={() => setShowOperatorSwitchModal(true)}
@@ -1012,26 +1226,44 @@ export default function HospitalHub({
             </p>
           </div>
 
-          {isHospitalAdmin && (
-            <button
-              onClick={() => setShowWorkspaceModal(true)}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-500/10"
-            >
-              <div className="flex items-center space-x-2">
-                <Building2 className="w-3.5 h-3.5" />
-                <span>Switch Hub / Portal</span>
-              </div>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          )}
-
           <button
-            onClick={handleLogout}
-            className="w-full flex items-center space-x-2 px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+            type="button"
+            onClick={handleLockStation}
+            className="w-full flex items-center justify-center space-x-2 px-3 py-2.5 rounded-xl text-xs font-black bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 border border-amber-500/30 transition"
+            title="Log out your staff session and lock this workstation for the next person (keeps hospital connected)"
           >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Sign Out</span>
+            <Lock className="w-3.5 h-3.5" />
+            <span>Log Out & Lock Station</span>
           </button>
+
+          {isHospitalAdmin && (
+            <>
+              <button
+                onClick={() => setShowWorkspaceModal(true)}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-500/10"
+              >
+                <div className="flex items-center space-x-2">
+                  <Building2 className="w-3.5 h-3.5" />
+                  <span>Switch Hub / Portal</span>
+                </div>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                onClick={() => {
+                  try {
+                    localStorage.removeItem(lockStorageKey);
+                    localStorage.removeItem(opStorageKey);
+                  } catch {}
+                  handleLogout();
+                }}
+                className="w-full flex items-center space-x-2 px-3 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Disconnect Facility PC</span>
+              </button>
+            </>
+          )}
         </div>
       </aside>
 
@@ -1052,6 +1284,16 @@ export default function HospitalHub({
           </div>
 
           <div className="flex items-center space-x-2">
+            <button
+              type="button"
+              onClick={handleLockStation}
+              className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center space-x-1"
+              title="Log out staff & lock workstation"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Lock Station</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowOperatorSwitchModal(true)}
@@ -1734,17 +1976,19 @@ export default function HospitalHub({
                         type="button"
                         onClick={() => {
                           setEditingStaffId(s.id);
+                          const normRole = normalizeHospitalRole(s.role);
                           setStaffForm({
                             name: s.name,
                             email: s.email,
                             phone: s.phone || '',
-                            role: normalizeHospitalRole(s.role),
+                            role: normRole,
                             staff_title: s.staff_title || '',
                             specialty: s.specialty || 'General Practitioner',
                             department: s.department || '',
                             monthly_salary: s.monthly_salary || 0,
                             password: '',
-                            pin_code: ''
+                            pin_code: '',
+                            allowed_departments: getEffectiveVisibleTabs(s)
                           });
                           setShowAddStaffModal(true);
                         }}
@@ -1753,9 +1997,19 @@ export default function HospitalHub({
                         Edit / Set PIN
                       </button>
                     </div>
-                    <div className="pt-2 border-t border-slate-100 dark:border-white/5 space-y-1 text-slate-500">
+                    <div className="pt-2 border-t border-slate-100 dark:border-white/5 space-y-1.5 text-slate-500">
                       <p>Email: <span className="font-mono text-slate-700 dark:text-slate-300">{s.email}</span></p>
-                      <p>PIN Status: <strong className={s.has_pin ? 'text-emerald-600' : 'text-rose-500'}>{s.has_pin ? '✓ Active' : 'Not Set (Needed for Shared PC)'}</strong></p>
+                      <p>PIN Status: <strong className={s.has_pin ? 'text-emerald-600' : 'text-rose-500'}>{s.has_pin ? '✓ Active (Unique)' : 'Not Set (Needed for Station Login)'}</strong></p>
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {getEffectiveVisibleTabs(s).map(tid => {
+                          const mod = HOSPITAL_SIDEBAR_MODULES.find(m => m.id === tid);
+                          return (
+                            <span key={tid} className="px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[9px] font-bold">
+                              {mod?.label || tid}
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -2111,7 +2365,8 @@ export default function HospitalHub({
                       ...staffForm,
                       role: e.target.value,
                       staff_title: matched?.title || 'Staff',
-                      specialty: defSpec
+                      specialty: defSpec,
+                      allowed_departments: getVisibleTabsForRole(e.target.value)
                     });
                   }}
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 font-bold"
@@ -2160,6 +2415,43 @@ export default function HospitalHub({
                 </div>
               </div>
 
+              {staffForm.role !== 'admin' && (
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-white/10 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="font-bold text-slate-700 dark:text-slate-200 text-[11px]">
+                      Visible Sidebar Modules (Only What They Can See)
+                    </label>
+                    <span className="text-[10px] text-blue-600 font-bold">
+                      {(staffForm.allowed_departments || []).length} selected
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {HOSPITAL_SIDEBAR_MODULES.filter(m => m.id !== 'admin_command').map(mod => {
+                      const checked = (staffForm.allowed_departments || []).includes(mod.id);
+                      return (
+                        <label key={mod.id} className={`flex items-center space-x-1.5 px-2 py-1.5 rounded-lg border text-[11px] cursor-pointer ${
+                          checked ? 'bg-blue-600/10 border-blue-500/40 text-blue-700 dark:text-blue-300 font-bold' : 'border-slate-200 dark:border-white/5 text-slate-500'
+                        }`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              const cur = staffForm.allowed_departments || [];
+                              const next = cur.includes(mod.id)
+                                ? cur.filter(id => id !== mod.id)
+                                : [...cur, mod.id];
+                              setStaffForm({ ...staffForm, allowed_departments: next });
+                            }}
+                            className="rounded text-blue-600"
+                          />
+                          <span className="truncate">{mod.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="flex justify-end space-x-2 pt-2">
                 <button type="button" onClick={() => setShowAddStaffModal(false)} className="px-4 py-2 text-slate-500 font-bold">Cancel</button>
                 <button type="submit" className="px-5 py-2.5 rounded-xl bg-blue-600 text-white font-bold">{editingStaffId ? 'Update Staff' : 'Create Staff Account →'}</button>
@@ -2188,17 +2480,18 @@ export default function HospitalHub({
               onChange={e => setSwitchPinInput(e.target.value)}
               className="w-full py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-blue-500/30 text-center font-mono text-2xl font-black tracking-[0.5em]"
             />
-            {(['admin', 'superadmin'].includes(currentUser?.role) && activeOperator?.id !== currentUser?.id) && (
+            {isAdminPreviewing && (
               <button
                 type="button"
                 onClick={() => {
                   setActiveOperator(currentUser);
+                  setIsAdminPreviewing(false);
                   setShowOperatorSwitchModal(false);
                   showToast(`Returned to Administrator (${currentUser.name})`, 'success');
                 }}
                 className="w-full py-2 rounded-xl bg-amber-500/15 text-amber-600 font-bold"
               >
-                &larr; Return to Logged-In Admin ({currentUser.name})
+                &larr; Exit Preview & Return to Admin ({currentUser.name})
               </button>
             )}
             {isHospitalAdmin && (
@@ -2211,6 +2504,7 @@ export default function HospitalHub({
                       type="button"
                       onClick={() => {
                         setActiveOperator(s);
+                        setIsAdminPreviewing(true);
                         setShowOperatorSwitchModal(false);
                         showToast(`Previewing as ${s.name} (${s.specialty || s.role})`, 'info');
                       }}

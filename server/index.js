@@ -626,6 +626,15 @@ app.post('/api/organization/staff', (req, res) => {
 
     const orgId = user.organization_id || user.id;
 
+    // Enforce unique PIN per hospital/organization so PIN login maps unambiguously to 1 staff member
+    if (pin_code && String(pin_code).trim()) {
+      const cleanPin = String(pin_code).trim();
+      const dupPin = db.prepare('SELECT id, name FROM users WHERE (organization_id = ? OR id = ?) AND pin_code = ?').get(orgId, orgId, cleanPin);
+      if (dupPin) {
+        return res.status(400).json({ error: `PIN "${cleanPin}" is already assigned to ${dupPin.name}. Each staff member needs a unique PIN.` });
+      }
+    }
+
     // Solo Pharmacies are strictly 1-system single-user accounts
     if (user.account_type === 'solo') {
       return res.status(403).json({
@@ -744,7 +753,17 @@ app.put('/api/organization/staff/:id', (req, res) => {
     if (permissions) { updates.push('permissions = ?'); params.push(JSON.stringify(permissions)); }
     if (typeof is_active === 'boolean') { updates.push('is_active = ?'); params.push(is_active ? 1 : 0); }
     if (password && password.length >= 6) { updates.push('password_hash = ?'); params.push(hashPassword(password)); }
-    if (pin_code !== undefined) { updates.push('pin_code = ?'); params.push(pin_code ? String(pin_code).trim() : null); }
+    if (pin_code !== undefined) {
+      const cleanPin = pin_code ? String(pin_code).trim() : null;
+      if (cleanPin) {
+        const dupPin = db.prepare('SELECT id, name FROM users WHERE (organization_id = ? OR id = ?) AND pin_code = ? AND id != ?').get(orgId, orgId, cleanPin, staffId);
+        if (dupPin) {
+          return res.status(400).json({ error: `PIN "${cleanPin}" is already assigned to ${dupPin.name}. Each staff member needs a unique PIN.` });
+        }
+      }
+      updates.push('pin_code = ?');
+      params.push(cleanPin);
+    }
 
     if (updates.length > 0) {
       params.push(staffId);
@@ -1778,7 +1797,7 @@ app.post('/api/auth/station-switch', (req, res) => {
       const staffId = parseInt(target_staff_id, 10);
       target = db.prepare('SELECT * FROM users WHERE id = ? AND (organization_id = ? OR id = ?)').get(staffId, orgId, orgId);
     } else if (pin) {
-      target = db.prepare('SELECT * FROM users WHERE (organization_id = ? OR id = ?) AND pin_code = ? AND is_active = 1').get(orgId, orgId, String(pin).trim());
+      target = db.prepare('SELECT * FROM users WHERE (organization_id = ? OR id = ?) AND pin_code = ? AND COALESCE(is_active, 1) = 1').get(orgId, orgId, String(pin).trim());
     }
     if (!target) return res.status(404).json({ error: 'Staff member or PIN not found' });
     if (target.is_active === 0) return res.status(403).json({ error: 'This staff account is deactivated' });
