@@ -318,6 +318,14 @@ app.post('/api/auth/login', authRateLimiter, (req, res) => {
     const userObj = formatUserResponse(user);
     saveSession(token, userObj, sessionTTL);
 
+    // Record daily attendance clock-in automatically on login
+    try {
+      db.prepare(`
+        INSERT INTO staff_shift_logs (organization_id, portal, staff_id, staff_name, staff_role, action, station_device)
+        VALUES (?, ?, ?, ?, ?, 'clock_in', 'Web Login')
+      `).run(user.organization_id || user.id, user.account_type || 'hospital', String(user.id), user.name, user.specialty || user.staff_title || user.role || 'Staff');
+    } catch (e) {}
+
     // Apply their pharmacy settings
     db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('pharmacy_name', ?)").run(user.pharmacy_name);
     db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('currency_symbol', ?)").run(user.currency_symbol || 'KSh');
@@ -525,6 +533,9 @@ function formatUserResponse(user) {
     pharmacy_name: user.pharmacy_name,
     role: user.role || 'staff',
     staff_title: user.staff_title || (user.role === 'admin' ? 'Administrator' : 'Staff Pharmacist'),
+    specialty: user.specialty || '',
+    department: user.department || '',
+    monthly_salary: Number(user.monthly_salary || 0),
     account_type: user.account_type || 'solo',
     subscription_tier: user.subscription_tier || 'trial',
     trial_ends_at: user.trial_ends_at,
@@ -548,8 +559,8 @@ app.get('/api/organization/staff', (req, res) => {
     const orgId = user.organization_id || user.id;
 
     const staffRows = db.prepare(`
-      SELECT id, name, email, phone, role, staff_title, account_type, subscription_tier,
-             allowed_departments, permissions, is_active, created_at,
+      SELECT id, name, email, phone, role, staff_title, specialty, department, monthly_salary,
+             account_type, subscription_tier, allowed_departments, permissions, is_active, created_at,
              (pin_code IS NOT NULL AND pin_code != '') as has_pin
       FROM users
       WHERE organization_id = ? OR id = ?
@@ -563,6 +574,7 @@ app.get('/api/organization/staff', (req, res) => {
       try { if (s.permissions) perms = JSON.parse(s.permissions); } catch (e) {}
       return {
         ...s,
+        monthly_salary: Number(s.monthly_salary || 0),
         allowed_departments: allowedDeps,
         permissions: perms,
         is_active: s.is_active !== 0
@@ -579,24 +591,31 @@ app.post('/api/organization/staff', (req, res) => {
   try {
     const user = getAuthUser(req);
     if (!user) return res.status(401).json({ error: 'Authentication required' });
-    if (user.role !== 'admin' && user.role !== 'superadmin') {
-      return res.status(403).json({ error: 'Only Organization Admins can add or invite staff members' });
+    if (user.role !== 'admin' && user.role !== 'superadmin' && user.role !== 'hr_officer') {
+      return res.status(403).json({ error: 'Only Organization Admins or HR Officers can add staff members' });
     }
 
     const {
       name,
       email,
+      phone = '',
       password,
       pin_code,
       role = 'staff',
       staff_title = 'Staff Pharmacist',
+      specialty = '',
+      department = '',
+      monthly_salary = 0,
       allowed_departments = ['All'],
       permissions = ['pos', 'inventory_read']
     } = req.body;
 
-    if (!name || !email || !password) {
-      return res.status(400).json({ error: 'Name, email, and temporary password are required' });
+    if (!name || !email) {
+      return res.status(400).json({ error: 'Staff name and email are required' });
     }
+    const effectivePassword = (password && password.trim().length >= 4)
+      ? password.trim()
+      : (pin_code && pin_code.trim().length >= 4 ? pin_code.trim() : 'hospital123');
 
     const cleanEmail = email.trim().toLowerCase();
     const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
@@ -618,7 +637,7 @@ app.post('/api/organization/staff', (req, res) => {
     const currentStaffCount = db.prepare('SELECT count(*) as count FROM users WHERE organization_id = ?').get(orgId).count;
     const tier = user.subscription_tier || 'trial';
     const limits = {
-      trial: 5,
+      trial: user.account_type === 'hospital' ? 50 : 10,
       basic: 1,
       standard: 1,
       premium: 1,
@@ -626,34 +645,36 @@ app.post('/api/organization/staff', (req, res) => {
       org_enterprise: 9999,
       wholesale_basic: 3,
       wholesale_growth: 8,
-      wholesale_enterprise: 9999
+      wholesale_enterprise: 9999,
+      hospital_basic: 25,
+      hospital_enterprise: 9999
     };
-    const maxAllowed = limits[tier] || 5;
+    const maxAllowed = limits[tier] || (user.account_type === 'hospital' ? 50 : 10);
     if (currentStaffCount >= maxAllowed) {
       return res.status(403).json({
-        error: `Your current plan (${tier}) allows a maximum of ${maxAllowed} staff accounts. Please upgrade to Organization Enterprise for unlimited staff.`
+        error: `Your current plan (${tier}) allows a maximum of ${maxAllowed} staff accounts. Please upgrade to Enterprise for unlimited staff.`
       });
     }
 
-    const passHash = hashPassword(password);
+    const passHash = hashPassword(effectivePassword);
     const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
 
     const stmt = db.prepare(`
       INSERT INTO users (
         name, email, password_hash, pin_code, pharmacy_name, phone, address, currency_symbol,
         role, account_type, subscription_tier, trial_ends_at, organization_id,
-        staff_title, allowed_departments, permissions, is_active, created_at
+        staff_title, specialty, department, monthly_salary, allowed_departments, permissions, is_active, created_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
     `);
 
     const result = stmt.run(
       name.trim(),
       cleanEmail,
       passHash,
-      pin_code ? pin_code.trim() : null,
+      pin_code ? String(pin_code).trim() : null,
       user.pharmacy_name,
-      user.phone || '',
+      phone ? phone.trim() : (user.phone || ''),
       user.address || '',
       user.currency_symbol || 'KSh',
       role,
@@ -662,6 +683,9 @@ app.post('/api/organization/staff', (req, res) => {
       user.trial_ends_at || '',
       orgId,
       staff_title.trim(),
+      specialty ? specialty.trim() : '',
+      department ? department.trim() : '',
+      Number(monthly_salary || 0),
       JSON.stringify(allowed_departments),
       JSON.stringify(permissions),
       nowStr
@@ -674,8 +698,13 @@ app.post('/api/organization/staff', (req, res) => {
         id: Number(result.lastInsertRowid),
         name: name.trim(),
         email: cleanEmail,
+        phone: phone ? phone.trim() : '',
         role,
         staff_title: staff_title.trim(),
+        specialty: specialty ? specialty.trim() : '',
+        department: department ? department.trim() : '',
+        monthly_salary: Number(monthly_salary || 0),
+        has_pin: !!(pin_code && String(pin_code).trim()),
         allowed_departments,
         permissions,
         is_active: true
@@ -690,27 +719,31 @@ app.put('/api/organization/staff/:id', (req, res) => {
   try {
     const user = getAuthUser(req);
     if (!user) return res.status(401).json({ error: 'Authentication required' });
-    if (user.role !== 'admin' && user.role !== 'superadmin') {
-      return res.status(403).json({ error: 'Only Organization Admins can modify staff permissions' });
+    if (user.role !== 'admin' && user.role !== 'superadmin' && user.role !== 'hr_officer') {
+      return res.status(403).json({ error: 'Only Organization Admins or HR Officers can modify staff profiles' });
     }
 
     const staffId = parseInt(req.params.id, 10);
     const orgId = user.organization_id || user.id;
-    const target = db.prepare('SELECT * FROM users WHERE id = ? AND organization_id = ?').get(staffId, orgId);
+    const target = db.prepare('SELECT * FROM users WHERE id = ? AND (organization_id = ? OR id = ?)').get(staffId, orgId, orgId);
     if (!target) return res.status(404).json({ error: 'Staff member not found in your organization' });
 
-    const { name, staff_title, role, allowed_departments, permissions, is_active, password, pin_code } = req.body;
+    const { name, phone, staff_title, role, specialty, department, monthly_salary, allowed_departments, permissions, is_active, password, pin_code } = req.body;
     const updates = [];
     const params = [];
 
     if (name) { updates.push('name = ?'); params.push(name.trim()); }
+    if (phone !== undefined) { updates.push('phone = ?'); params.push(String(phone).trim()); }
     if (staff_title) { updates.push('staff_title = ?'); params.push(staff_title.trim()); }
     if (role) { updates.push('role = ?'); params.push(role); }
+    if (specialty !== undefined) { updates.push('specialty = ?'); params.push(String(specialty).trim()); }
+    if (department !== undefined) { updates.push('department = ?'); params.push(String(department).trim()); }
+    if (monthly_salary !== undefined) { updates.push('monthly_salary = ?'); params.push(Number(monthly_salary || 0)); }
     if (allowed_departments) { updates.push('allowed_departments = ?'); params.push(JSON.stringify(allowed_departments)); }
     if (permissions) { updates.push('permissions = ?'); params.push(JSON.stringify(permissions)); }
     if (typeof is_active === 'boolean') { updates.push('is_active = ?'); params.push(is_active ? 1 : 0); }
     if (password && password.length >= 6) { updates.push('password_hash = ?'); params.push(hashPassword(password)); }
-    if (pin_code !== undefined) { updates.push('pin_code = ?'); params.push(pin_code ? pin_code.trim() : null); }
+    if (pin_code !== undefined) { updates.push('pin_code = ?'); params.push(pin_code ? String(pin_code).trim() : null); }
 
     if (updates.length > 0) {
       params.push(staffId);
@@ -1738,13 +1771,18 @@ app.post('/api/auth/station-switch', (req, res) => {
       });
     }
 
-    // Switch to staff member
-    const staffId = parseInt(target_staff_id, 10);
-    const target = db.prepare('SELECT * FROM users WHERE id = ? AND (organization_id = ? OR id = ?)').get(staffId, orgId, orgId);
-    if (!target) return res.status(404).json({ error: 'Staff member not found' });
+    // Switch to staff member (by target_staff_id or directly by PIN)
+    let target = null;
+    if (target_staff_id) {
+      const staffId = parseInt(target_staff_id, 10);
+      target = db.prepare('SELECT * FROM users WHERE id = ? AND (organization_id = ? OR id = ?)').get(staffId, orgId, orgId);
+    } else if (pin) {
+      target = db.prepare('SELECT * FROM users WHERE (organization_id = ? OR id = ?) AND pin_code = ? AND is_active = 1').get(orgId, orgId, String(pin).trim());
+    }
+    if (!target) return res.status(404).json({ error: 'Staff member or PIN not found' });
     if (target.is_active === 0) return res.status(403).json({ error: 'This staff account is deactivated' });
 
-    if (target.pin_code && target.pin_code !== pin) {
+    if (target.pin_code && target.pin_code !== String(pin || '').trim()) {
       return res.status(401).json({ error: 'Incorrect station PIN' });
     }
 
@@ -1757,8 +1795,8 @@ app.post('/api/auth/station-switch', (req, res) => {
     try {
       db.prepare(`
         INSERT INTO staff_shift_logs (organization_id, portal, staff_id, staff_name, staff_role, action, station_device)
-        VALUES (?, 'pharmacy', ?, ?, ?, 'clock_in', 'Workstation')
-      `).run(orgId, String(target.id), target.name, target.staff_title || target.role);
+        VALUES (?, ?, ?, ?, ?, 'clock_in', 'Workstation')
+      `).run(orgId, target.account_type || 'hospital', String(target.id), target.name, target.specialty || target.staff_title || target.role);
     } catch (e) {}
 
     return res.json({
@@ -1768,6 +1806,8 @@ app.post('/api/auth/station-switch', (req, res) => {
         name: target.name,
         role: target.role,
         staff_title: target.staff_title || target.role,
+        specialty: target.specialty || '',
+        department: target.department || '',
         permissions: perms,
         allowed_departments: deps
       }
@@ -3369,554 +3409,9 @@ app.get('/api/market-prices', (req, res) => {
   }
 });
 
-// â”€â”€ HOSPITAL MANAGEMENT SYSTEM (HMS) API ROUTES â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-// 1. Get Patients & Search
-app.get('/api/hospital/patients', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    const search = req.query.q ? req.query.q.trim() : '';
-
-    let query = 'SELECT * FROM hospital_patients WHERE organization_id = ?';
-    const params = [orgId];
-
-    if (search) {
-      query += ' AND (full_name LIKE ? OR opd_number LIKE ? OR phone LIKE ? OR national_id LIKE ?)';
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
-    }
-
-    query += ' ORDER BY created_at DESC LIMIT 50';
-    const patients = db.prepare(query).all(...params);
-    res.json({ patients });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 2. Register New Patient (Reception)
-app.post('/api/hospital/patients', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    const {
-      full_name, age, gender, phone, national_id, address,
-      emergency_contact, insurance_provider, insurance_policy_no,
-      blood_group, allergies
-    } = req.body;
-
-    if (!full_name || !full_name.trim()) {
-      return res.status(400).json({ error: 'Patient full name is required' });
-    }
-
-    // Auto-generate OPD number
-    const countRow = db.prepare('SELECT COUNT(*) as cnt FROM hospital_patients WHERE organization_id = ?').get(orgId);
-    const opdNumber = `HOSP-${new Date().getFullYear()}-${String((countRow?.cnt || 0) + 1).padStart(4, '0')}`;
-
-    const stmt = db.prepare(`
-      INSERT INTO hospital_patients (
-        organization_id, opd_number, full_name, age, gender, phone,
-        national_id, address, emergency_contact, insurance_provider,
-        insurance_policy_no, blood_group, allergies
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const result = stmt.run(
-      orgId, opdNumber, full_name.trim(), age ? Number(age) : null,
-      gender || 'Other', phone || '', national_id || '', address || '',
-      emergency_contact || '', insurance_provider || 'Cash',
-      insurance_policy_no || '', blood_group || '', allergies || ''
-    );
-
-    const newPatient = db.prepare('SELECT * FROM hospital_patients WHERE id = ?').get(result.lastInsertRowid);
-    res.status(201).json({ message: 'Patient registered successfully', patient: newPatient });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 3. Hospital Queue (Triage, Doctor, Pharmacy, Lab, Completed)
-app.get('/api/hospital/queue', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    const stage = req.query.stage; // optional filter
-
-    let sql = `
-      SELECT v.*, p.full_name as patient_name, p.opd_number, p.age, p.gender, p.phone,
-             p.insurance_provider, p.blood_group, p.allergies
-      FROM hospital_visits v
-      JOIN hospital_patients p ON v.patient_id = p.id
-      WHERE (v.organization_id = ? OR v.organization_id = 1) AND v.status = 'active'
-    `;
-    const params = [orgId];
-
-    if (stage) {
-      sql += ' AND v.stage = ?';
-      params.push(stage);
-    }
-
-    sql += ` ORDER BY 
-      CASE v.triage_priority 
-        WHEN 'emergency' THEN 1 
-        WHEN 'urgent' THEN 2 
-        ELSE 3 
-      END ASC, v.visit_date ASC`;
-
-    const visits = db.prepare(sql).all(...params);
-    res.json({ queue: visits });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 4. Start New Visit / Check-in Patient (Reception sends to Triage or Doctor)
-app.post('/api/hospital/visits', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    const { patient_id, initial_stage = 'doctor', priority = 'normal', assigned_doctor } = req.body;
-
-    if (!patient_id) {
-      return res.status(400).json({ error: 'patient_id is required' });
-    }
-
-    const stmt = db.prepare(`
-      INSERT INTO hospital_visits (
-        organization_id, patient_id, stage, triage_priority, assigned_doctor
-      ) VALUES (?, ?, ?, ?, ?)
-    `);
-
-    const result = stmt.run(orgId, patient_id, initial_stage, priority, assigned_doctor || null);
-    const newVisit = db.prepare(`
-      SELECT v.*, p.full_name as patient_name, p.opd_number, p.age, p.gender, p.phone
-      FROM hospital_visits v
-      JOIN hospital_patients p ON v.patient_id = p.id
-      WHERE v.id = ?
-    `).get(result.lastInsertRowid);
-
-    // If checked in directly to pharmacy, create a pending referral prescription
-    if (initial_stage === 'pharmacy') {
-      const prescRes = db.prepare(`
-        INSERT INTO hospital_prescriptions (
-          organization_id, visit_id, patient_id, prescribing_doctor
-        ) VALUES (?, ?, ?, ?)
-      `).run(orgId, result.lastInsertRowid, patient_id, 'OPD Reception Direct');
-
-      db.prepare(`
-        INSERT INTO hospital_prescription_items (
-          prescription_id, medicine_id, medicine_name, dosage,
-          frequency, duration_days, quantity, instructions
-        ) VALUES (?, NULL, 'Direct Pharmacy Consultation / Refill', 'As requested', 'As directed', 1, 1, 'Patient routed directly from Reception OPD')
-      `).run(prescRes.lastInsertRowid);
-    }
-
-    res.status(201).json({ message: 'Patient queued for consultation', visit: newVisit });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 5. Update Vitals & Triage (Nursing Station)
-app.put('/api/hospital/visits/:id/triage', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    const visitId = req.params.id;
-    const {
-      bp_systolic, bp_diastolic, pulse_rate, temperature,
-      weight_kg, spo2, blood_sugar, triage_priority,
-      triage_notes, next_stage = 'doctor', assigned_doctor, ward_bed
-    } = req.body;
-
-    const stmt = db.prepare(`
-      UPDATE hospital_visits
-      SET bp_systolic = ?, bp_diastolic = ?, pulse_rate = ?, temperature = ?,
-          weight_kg = ?, spo2 = ?, blood_sugar = ?, triage_priority = ?,
-          triage_notes = ?, stage = ?, assigned_doctor = coalesce(?, assigned_doctor),
-          ward_bed = coalesce(?, ward_bed)
-      WHERE id = ?
-    `);
-
-    stmt.run(
-      bp_systolic ? Number(bp_systolic) : null,
-      bp_diastolic ? Number(bp_diastolic) : null,
-      pulse_rate ? Number(pulse_rate) : null,
-      temperature ? Number(temperature) : null,
-      weight_kg ? Number(weight_kg) : null,
-      spo2 ? Number(spo2) : null,
-      blood_sugar ? Number(blood_sugar) : null,
-      triage_priority || 'normal',
-      triage_notes || '',
-      next_stage,
-      assigned_doctor || null,
-      ward_bed || null,
-      visitId
-    );
-
-    res.json({ message: 'Vitals and triage saved successfully' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 6. Doctor Consultation Notes & Diagnosis
-app.put('/api/hospital/visits/:id/consultation', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    const visitId = req.params.id;
-    const { doctor_notes, diagnosis, next_stage = 'pharmacy' } = req.body;
-
-    const stmt = db.prepare(`
-      UPDATE hospital_visits
-      SET doctor_notes = ?, diagnosis = ?, stage = ?,
-          assigned_doctor = coalesce(assigned_doctor, ?)
-      WHERE id = ?
-    `);
-
-    stmt.run(doctor_notes || '', diagnosis || '', next_stage, user?.name || 'Dr. On Duty', visitId);
-    res.json({ message: 'Doctor consultation saved' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 7. Electronic Prescription (Doctor -> Pharmacy Direct Sync)
-app.post('/api/hospital/prescriptions', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    let { visit_id, patient_id, items, prescribing_doctor } = req.body;
-
-    if (!visit_id || !patient_id) {
-      return res.status(400).json({ error: 'visit_id and patient_id are required' });
-    }
-
-    if (!Array.isArray(items) || items.length === 0) {
-      items = [{
-        medicine_name: 'Pharmacist Medication Review / Consultation',
-        dosage: 'As evaluated',
-        frequency: 'As directed',
-        duration_days: 1,
-        quantity: 1,
-        instructions: 'Pharmacist to review patient symptoms, discuss options and dispense'
-      }];
-    }
-
-    const prescStmt = db.prepare(`
-      INSERT INTO hospital_prescriptions (
-        organization_id, visit_id, patient_id, prescribing_doctor
-      ) VALUES (?, ?, ?, ?)
-    `);
-
-    const prescRes = prescStmt.run(
-      orgId, visit_id, patient_id,
-      prescribing_doctor || user?.name || 'Dr. On Duty'
-    );
-    const prescriptionId = prescRes.lastInsertRowid;
-
-    const itemStmt = db.prepare(`
-      INSERT INTO hospital_prescription_items (
-        prescription_id, medicine_id, medicine_name, dosage,
-        frequency, duration_days, quantity, instructions
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    for (const it of items) {
-      const medName = it.medicine_name || it.medication_name || 'Generic Medicine';
-      itemStmt.run(
-        prescriptionId,
-        it.medicine_id || null,
-        medName,
-        it.dosage || '1 tab',
-        it.frequency || 'TID (3x daily)',
-        it.duration_days ? Number(it.duration_days) : 5,
-        it.quantity ? Number(it.quantity) : 1,
-        it.instructions || ''
-      );
-    }
-
-    // Automatically advance patient stage to pharmacy
-    db.prepare('UPDATE hospital_visits SET stage = "pharmacy" WHERE id = ?').run(visit_id);
-
-    res.status(201).json({
-      message: 'Prescription transmitted to Hospital Pharmacy POS in real time',
-      prescription_id: prescriptionId
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 8. Get Pending Prescriptions for Pharmacy POS
-app.get('/api/hospital/prescriptions/pending', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-
-    const prescriptions = db.prepare(`
-      SELECT pr.*, pr.prescribing_doctor as doctor_name,
-             p.full_name as patient_name, p.opd_number, p.age, p.gender, p.phone,
-             p.insurance_provider, v.diagnosis, v.doctor_notes
-      FROM hospital_prescriptions pr
-      JOIN hospital_patients p ON pr.patient_id = p.id
-      JOIN hospital_visits v ON pr.visit_id = v.id
-      WHERE (pr.organization_id = ? OR pr.organization_id = 1) AND pr.status = 'pending'
-      ORDER BY pr.created_at ASC
-    `).all(orgId);
-
-    // Fetch items for each prescription with price and live stock
-    const getItems = db.prepare(`
-      SELECT pi.*, pi.medicine_name as medication_name,
-             m.pack_price, m.unit_price, m.units_per_pack, m.total_packs, m.stock_boxes,
-             m.brand_name, m.strength
-      FROM hospital_prescription_items pi
-      LEFT JOIN medicines m ON pi.medicine_id = m.id
-      WHERE pi.prescription_id = ?
-    `);
-
-    const result = prescriptions.map(p => ({
-      ...p,
-      items: getItems.all(p.id)
-    }));
-
-    res.json({ prescriptions: result });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 9. Dispense / Fulfill Prescription in Hospital Pharmacy
-app.put('/api/hospital/prescriptions/:id/dispense', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    const prescId = req.params.id;
-    const { items } = req.body || {};
-
-    db.prepare(`
-      UPDATE hospital_prescriptions
-      SET status = 'dispensed', dispensed_at = datetime('now')
-      WHERE id = ?
-    `).run(prescId);
-
-    // If pharmacist agreed/adjusted items with patient:
-    if (Array.isArray(items) && items.length > 0) {
-      db.prepare('DELETE FROM hospital_prescription_items WHERE prescription_id = ?').run(prescId);
-      const insStmt = db.prepare(`
-        INSERT INTO hospital_prescription_items (
-          prescription_id, medicine_id, medicine_name, dosage,
-          frequency, duration_days, quantity, instructions, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'dispensed')
-      `);
-      for (const it of items) {
-        insStmt.run(
-          prescId,
-          it.medicine_id || null,
-          it.medicine_name || it.medication_name || 'Dispensed Medicine',
-          it.dosage || 'As directed',
-          it.frequency || 'As directed',
-          it.duration_days ? Number(it.duration_days) : 5,
-          it.quantity ? Number(it.quantity) : 1,
-          it.instructions || '',
-          'dispensed'
-        );
-      }
-    } else {
-      db.prepare('UPDATE hospital_prescription_items SET status = "dispensed" WHERE prescription_id = ?').run(prescId);
-    }
-
-    // Route patient visit to billing stage so reception / cashier collects payment
-    const presc = db.prepare('SELECT visit_id FROM hospital_prescriptions WHERE id = ?').get(prescId);
-    if (presc?.visit_id) {
-      db.prepare('UPDATE hospital_visits SET stage = "billing", status = "pending_payment" WHERE id = ?').run(presc.visit_id);
-    }
-
-    res.json({ message: 'Prescription marked as dispensed & patient routed to cashier for billing' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 10. Lab Orders (Doctor -> Lab -> Doctor)
-app.post('/api/hospital/lab-orders', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    const { visit_id, patient_id, test_name, clinical_indication } = req.body;
-
-    if (!visit_id || !patient_id || !test_name) {
-      return res.status(400).json({ error: 'visit_id, patient_id, and test_name are required' });
-    }
-
-    const stmt = db.prepare(`
-      INSERT INTO hospital_lab_orders (
-        organization_id, visit_id, patient_id, test_name,
-        clinical_indication, ordered_by
-      ) VALUES (?, ?, ?, ?, ?, ?)
-    `);
-
-    const result = stmt.run(
-      orgId, visit_id, patient_id, test_name,
-      clinical_indication || '', user?.name || 'Doctor'
-    );
-
-    // Route patient to lab stage
-    db.prepare('UPDATE hospital_visits SET stage = "lab" WHERE id = ? AND organization_id = ?')
-      .run(visit_id, orgId);
-
-    res.status(201).json({ message: 'Lab test ordered', lab_order_id: result.lastInsertRowid });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/hospital/lab-orders', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-
-    const orders = db.prepare(`
-      SELECT lo.*, p.full_name as patient_name, p.opd_number, p.gender, p.age
-      FROM hospital_lab_orders lo
-      JOIN hospital_patients p ON lo.patient_id = p.id
-      WHERE lo.organization_id = ?
-      ORDER BY lo.created_at DESC LIMIT 50
-    `).all(orgId);
-
-    res.json({ lab_orders: orders });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.put('/api/hospital/lab-orders/:id/result', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    const orderId = req.params.id;
-    const { result_summary } = req.body;
-
-    db.prepare(`
-      UPDATE hospital_lab_orders
-      SET result_summary = ?, status = 'completed', completed_at = datetime('now')
-      WHERE id = ? AND organization_id = ?
-    `).run(result_summary || 'Normal / Negative', orderId, orgId);
-
-    // Send patient back to doctor with results
-    const order = db.prepare('SELECT visit_id FROM hospital_lab_orders WHERE id = ?').get(orderId);
-    if (order?.visit_id) {
-      db.prepare('UPDATE hospital_visits SET stage = "doctor" WHERE id = ?').run(order.visit_id);
-    }
-
-    res.json({ message: 'Lab result submitted and patient routed back to doctor' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 11. Hospital Billing & Cashier Endpoints
-app.get('/api/hospital/billing/pending', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-
-    // Get visits currently in billing stage or with dispensed prescriptions needing settlement
-    const visits = db.prepare(`
-      SELECT v.*, p.full_name as patient_name, p.opd_number, p.phone as patient_phone,
-             p.insurance_provider, p.insurance_policy_no, p.blood_group
-      FROM hospital_visits v
-      JOIN hospital_patients p ON v.patient_id = p.id
-      WHERE (v.organization_id = ? OR v.organization_id = 1) AND (v.stage = 'billing' OR v.status = 'pending_payment')
-      ORDER BY v.created_at DESC LIMIT 50
-    `).all(orgId);
-
-    const getItems = db.prepare(`
-      SELECT i.*, p.prescribing_doctor as doctor_name
-      FROM hospital_prescription_items i
-      JOIN hospital_prescriptions p ON i.prescription_id = p.id
-      WHERE p.visit_id = ? AND i.status = 'dispensed'
-    `);
-
-    const result = visits.map(v => {
-      const items = getItems.all(v.id);
-      // Try to find drug price from medicines table or default reasonable estimate
-      const itemized = items.map(it => {
-        let price = 50;
-        try {
-          const medName = it.medicine_name || it.medication_name || '';
-          const med = db.prepare('SELECT unit_price, pack_price FROM medicines WHERE brand_name LIKE ? OR molecule_name LIKE ? LIMIT 1').get(`%${medName}%`, `%${medName}%`);
-          if (med?.unit_price) price = Number(med.unit_price);
-          else if (med?.pack_price) price = Number(med.pack_price);
-        } catch (e) {}
-        return {
-          ...it,
-          medication_name: it.medicine_name || it.medication_name || 'Medicine',
-          unit_price: price,
-          total_price: price * (it.quantity || 1)
-        };
-      });
-      const consultationFee = 500;
-      const drugTotal = itemized.reduce((sum, it) => sum + (it.total_price || 0), 0);
-      const totalAmount = consultationFee + drugTotal;
-
-      return {
-        ...v,
-        items: itemized,
-        consultation_fee: consultationFee,
-        drug_total: drugTotal,
-        total_amount: totalAmount
-      };
-    });
-
-    res.json({ billing_queue: result });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/hospital/billing/pay', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-    const { visit_id, payment_method, amount_paid, reference_code } = req.body;
-
-    if (!visit_id) return res.status(400).json({ error: 'visit_id is required' });
-
-    db.prepare(`
-      UPDATE hospital_visits
-      SET stage = 'completed', status = 'discharged',
-          triage_notes = COALESCE(triage_notes, '') || ' | Paid: ' || ? || ' via ' || ?
-      WHERE id = ? AND organization_id = ?
-    `).run(String(amount_paid || '0'), payment_method || 'Cash', visit_id, orgId);
-
-    res.json({ success: true, message: 'Payment recorded and patient visit completed & discharged' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/api/hospital/stats', (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const orgId = user?.organization_id || user?.id || 1;
-
-    const totalPatients = db.prepare('SELECT COUNT(*) as count FROM hospital_patients WHERE organization_id = ?').get(orgId)?.count || 0;
-    const todayVisits = db.prepare("SELECT COUNT(*) as count FROM hospital_visits WHERE organization_id = ? AND date(created_at) = date('now')").get(orgId)?.count || 0;
-    const activeQueue = db.prepare("SELECT COUNT(*) as count FROM hospital_visits WHERE organization_id = ? AND stage != 'completed' AND status != 'discharged'").get(orgId)?.count || 0;
-    const dispensedCount = db.prepare("SELECT COUNT(*) as count FROM hospital_prescriptions WHERE organization_id = ? AND status = 'dispensed'").get(orgId)?.count || 0;
-
-    res.json({
-      total_patients: totalPatients,
-      today_visits: todayVisits,
-      active_queue: activeQueue,
-      dispensed_prescriptions: dispensedCount
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
+// ── HOSPITAL MANAGEMENT SYSTEM (HMS) API ROUTES ───────────────────────────
+import { registerHospitalRoutes } from './hospitalRoutes.js';
+registerHospitalRoutes(app, { db, getAuthUser });
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

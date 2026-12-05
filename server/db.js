@@ -397,10 +397,157 @@ export function initDatabase() {
         created_at TEXT DEFAULT (datetime('now')),
         completed_at TEXT
       );
+
+      CREATE TABLE IF NOT EXISTS hospital_services_catalog (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        service_name TEXT NOT NULL,
+        category TEXT DEFAULT 'Consultation', -- 'Consultation', 'Lab Test', 'Imaging', 'Nursing Procedure', 'Surgery', 'Ward Bed', 'Other'
+        specialty_tag TEXT DEFAULT 'All',
+        price REAL NOT NULL DEFAULT 0,
+        insurance_covered INTEGER DEFAULT 1,
+        description TEXT,
+        is_active INTEGER DEFAULT 1,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS hospital_visit_charges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        visit_id INTEGER NOT NULL REFERENCES hospital_visits(id) ON DELETE CASCADE,
+        patient_id INTEGER NOT NULL REFERENCES hospital_patients(id) ON DELETE CASCADE,
+        service_id INTEGER,
+        service_name TEXT NOT NULL,
+        category TEXT DEFAULT 'Service',
+        quantity INTEGER DEFAULT 1,
+        unit_price REAL NOT NULL DEFAULT 0,
+        total_price REAL NOT NULL DEFAULT 0,
+        ordered_by TEXT,
+        status TEXT DEFAULT 'unpaid', -- 'unpaid', 'paid', 'waived'
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS hospital_supplies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        item_name TEXT NOT NULL,
+        category TEXT DEFAULT 'Consumable', -- 'Consumable', 'Surgical Tool', 'Sterile Pack', 'PPE & Hygiene', 'Ward Linen & Beds', 'Oxygen & Gases'
+        unit TEXT DEFAULT 'pack',
+        quantity INTEGER NOT NULL DEFAULT 0,
+        min_alert_level INTEGER DEFAULT 10,
+        unit_cost REAL DEFAULT 0,
+        location TEXT DEFAULT 'Central Hospital Store',
+        sterilization_status TEXT DEFAULT 'N/A', -- 'N/A', 'Sterile', 'Needs Autoclave', 'In Use'
+        updated_at TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS hospital_supply_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        supply_id INTEGER NOT NULL REFERENCES hospital_supplies(id) ON DELETE CASCADE,
+        item_name TEXT NOT NULL,
+        action TEXT NOT NULL, -- 'restock', 'issue_department', 'return_sterilize', 'autoclave_done'
+        quantity_change INTEGER DEFAULT 0,
+        target_department TEXT,
+        staff_name TEXT,
+        notes TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS hospital_pharmacy_orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        ticket_number TEXT NOT NULL,
+        order_type TEXT DEFAULT 'walk_in', -- 'walk_in' | 'prescription'
+        visit_id INTEGER,
+        prescription_id INTEGER,
+        patient_name TEXT DEFAULT 'Walk-in Customer',
+        patient_phone TEXT DEFAULT '',
+        items_json TEXT NOT NULL,
+        total_amount REAL NOT NULL DEFAULT 0,
+        served_by_staff_id INTEGER NOT NULL,
+        served_by_name TEXT NOT NULL,
+        status TEXT DEFAULT 'awaiting_cashier', -- 'awaiting_cashier', 'returned_to_pharmacist', 'paid', 'cancelled'
+        return_reason TEXT,
+        returned_by_name TEXT,
+        returned_at TEXT,
+        override_by_admin_name TEXT,
+        override_reason TEXT,
+        payment_method TEXT,
+        reference_code TEXT,
+        cashier_name TEXT,
+        paid_at TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_hosp_pharm_orders_org ON hospital_pharmacy_orders(organization_id, status);
+
+      CREATE TABLE IF NOT EXISTS hospital_roster (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        staff_id INTEGER NOT NULL,
+        staff_name TEXT NOT NULL,
+        department TEXT,
+        specialty TEXT,
+        shift_date TEXT NOT NULL,
+        shift_type TEXT NOT NULL, -- 'Morning', 'Afternoon', 'Night', 'Full Day', 'On-Call', 'OFF', 'Leave'
+        notes TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        UNIQUE(organization_id, staff_id, shift_date)
+      );
+
+      CREATE TABLE IF NOT EXISTS hospital_payroll (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        staff_id INTEGER NOT NULL,
+        month_key TEXT NOT NULL, -- 'YYYY-MM'
+        base_salary REAL DEFAULT 0,
+        allowances REAL DEFAULT 0,
+        deductions REAL DEFAULT 0,
+        net_pay REAL DEFAULT 0,
+        status TEXT DEFAULT 'pending', -- 'pending' | 'paid'
+        payment_method TEXT DEFAULT 'Bank / M-Pesa',
+        paid_at TEXT,
+        notes TEXT,
+        UNIQUE(organization_id, staff_id, month_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS hospital_appointments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL,
+        patient_id INTEGER,
+        patient_name TEXT NOT NULL,
+        phone TEXT,
+        department TEXT,
+        doctor_name TEXT,
+        specialty TEXT,
+        appointment_date TEXT NOT NULL,
+        appointment_time TEXT,
+        reason TEXT,
+        status TEXT DEFAULT 'reserved', -- 'reserved', 'checked_in', 'completed', 'cancelled'
+        created_at TEXT DEFAULT (datetime('now'))
+      );
     `);
   } catch (e) {
     console.error('Error creating hospital tables:', e);
   }
+
+  // Safe Hospital & Staff column migrations
+  try { db.exec("ALTER TABLE users ADD COLUMN specialty TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE users ADD COLUMN department TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE users ADD COLUMN monthly_salary REAL DEFAULT 0;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_visits ADD COLUMN assigned_specialty TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_visits ADD COLUMN clinical_assessment_json TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_visits ADD COLUMN nursing_care_json TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_visits ADD COLUMN insurance_coverage_pct REAL DEFAULT 0;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_visits ADD COLUMN discharged_at TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_prescriptions ADD COLUMN served_by_staff_id INTEGER;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_prescriptions ADD COLUMN served_by_name TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_prescriptions ADD COLUMN return_reason TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_prescriptions ADD COLUMN returned_by_name TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_prescriptions ADD COLUMN returned_at TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_prescriptions ADD COLUMN override_by_admin_name TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_prescriptions ADD COLUMN override_reason TEXT;"); } catch (e) {}
+  try { db.exec("ALTER TABLE hospital_prescriptions ADD COLUMN ticket_number TEXT;"); } catch (e) {}
 
   // ── Wholesale Portal Tables ──────────────────────────────────────────────
   try {

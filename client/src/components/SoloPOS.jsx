@@ -26,6 +26,7 @@ export default function SoloPOS({
   drugs = [],
   currency = 'KSh',
   onCompleteSale,
+  onSendToCashier = null,
   isSubmitting = false,
   showToast,
   externalCart = null,
@@ -226,6 +227,36 @@ export default function SoloPOS({
     } catch (err) {
       if (showToast) showToast(err.message || 'Checkout failed', 'error');
     }
+  };
+
+  // Optional Hospital Walk-In Send-To-Cashier Handler (customer name/phone optional!)
+  const handleSendToCashierClick = async () => {
+    if (!onSendToCashier) return;
+    if (cart.length === 0) {
+      if (showToast) showToast('Please add at least one medication before sending to Cashier', 'error');
+      return;
+    }
+    const payload = {
+      customer_name: customerName.trim(),
+      customer_phone: customerPhone.trim(),
+      items: cart.map((item) => ({
+        medicine_id: item.drugId,
+        drug_id: item.drugId,
+        medicine_name: item.name,
+        unit_type: item.unitType,
+        quantity: item.quantity,
+        unit_price: item.unitPrice,
+        total_price: item.unitPrice * item.quantity,
+        dosage: item.dosage || ''
+      })),
+      onSuccessClear: () => {
+        setCart([]);
+        setCustomerName('');
+        setCustomerPhone('');
+        setMobileCartOpen(false);
+      }
+    };
+    await onSendToCashier(payload);
   };
 
   return (
@@ -660,6 +691,22 @@ export default function SoloPOS({
                     </>
                   )}
                 </button>
+
+                {onSendToCashier && (
+                  <button
+                    type="button"
+                    disabled={cart.length === 0 || isSubmitting}
+                    onClick={handleSendToCashierClick}
+                    className={`w-full mt-2 py-3 rounded-full font-bold text-xs text-white flex items-center justify-center gap-2 shadow-md transition-all duration-150 ${
+                      cart.length === 0 || isSubmitting
+                        ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
+                        : 'bg-purple-600 hover:bg-purple-500 active:scale-[0.98] shadow-purple-600/25 cursor-pointer'
+                    }`}
+                  >
+                    <ArrowRight className="w-3.5 h-3.5" />
+                    <span>Send to Cashier (Enter Pharmacist PIN)</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -818,6 +865,17 @@ export default function SoloPOS({
               >
                 Complete Sale ({currency} {cartTotal.toLocaleString()})
               </button>
+
+              {onSendToCashier && (
+                <button
+                  type="button"
+                  disabled={cart.length === 0 || isSubmitting}
+                  onClick={handleSendToCashierClick}
+                  className="w-full py-3 rounded-full bg-purple-600 text-white font-bold text-xs shadow-md"
+                >
+                  Send to Cashier (Pharmacist PIN) &rarr;
+                </button>
+              )}
             </div>
 
           </div>
