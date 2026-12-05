@@ -3007,9 +3007,24 @@ export default function App() {
   }
 
   // Dedicated Wholesale Distribution System (Wholesale Hub Portal)
+  const toastBanner = notification ? (
+    <div
+      className={`fixed top-4 right-4 z-[999] px-5 py-3 rounded-2xl shadow-2xl flex items-center space-x-2.5 text-sm font-semibold apple-spring ${
+        notification.type === 'error'
+          ? 'bg-rose-600 text-white shadow-rose-500/30'
+          : 'bg-emerald-600 text-white shadow-emerald-500/30'
+      }`}
+      style={{ boxShadow: notification.type === 'error' ? '0 8px 32px rgba(225,29,72,0.35)' : '0 8px 32px rgba(5,150,105,0.35)' }}
+    >
+      {notification.type === 'error' ? <AlertTriangle className="w-4.5 h-4.5 shrink-0" /> : <CheckCircle2 className="w-4.5 h-4.5 shrink-0" />}
+      <span>{notification.message}</span>
+    </div>
+  ) : null;
+
   if (currentUser?.account_type === 'wholesale') {
     return (
       <ErrorBoundary>
+        {toastBanner}
         <WholesaleHub
           currentUser={currentUser}
           authFetch={authFetch}
@@ -3028,6 +3043,7 @@ export default function App() {
   if (currentUser?.account_type === 'hospital') {
     return (
       <ErrorBoundary>
+        {toastBanner}
         <HospitalHub
           currentUser={currentUser}
           authFetch={authFetch}

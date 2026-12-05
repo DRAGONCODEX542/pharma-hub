@@ -300,8 +300,9 @@ app.post('/api/auth/login', authRateLimiter, (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    // If user explicitly signed in from a specific hub portal (hospital, wholesale, organization):
-    if (reqAccountType && ['solo', 'organization', 'wholesale', 'hospital'].includes(reqAccountType)) {
+    // Only switch account_type for primary admins/owners explicitly logging into a portal; never downgrade invited staff accounts!
+    const isInvitedStaff = (user.organization_id && Number(user.organization_id) !== Number(user.id)) || !['admin', 'superadmin'].includes(user.role);
+    if (!isInvitedStaff && reqAccountType && ['solo', 'organization', 'wholesale', 'hospital'].includes(reqAccountType)) {
       if (user.account_type !== reqAccountType) {
         db.prepare('UPDATE users SET account_type = ? WHERE id = ?').run(reqAccountType, user.id);
         user.account_type = reqAccountType;
