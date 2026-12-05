@@ -27,6 +27,7 @@ export default function SoloPOS({
   currency = 'KSh',
   onCompleteSale,
   onSendToCashier = null,
+  sendToCashierLabel = null,
   isSubmitting = false,
   showToast,
   externalCart = null,
@@ -43,9 +44,9 @@ export default function SoloPOS({
   const [completedReceipt, setCompletedReceipt] = useState(null);
   const [justAddedId, setJustAddedId] = useState(null);
 
-  // Sync external prescription items loaded from Hospital Doctor
+  // Sync external prescription or returned-order items loaded into POS
   useEffect(() => {
-    if (externalCart && Array.isArray(externalCart) && externalCart.length > 0) {
+    if (externalCart !== null && Array.isArray(externalCart)) {
       setCart(externalCart);
     }
   }, [externalCart]);
@@ -704,7 +705,7 @@ export default function SoloPOS({
                     }`}
                   >
                     <ArrowRight className="w-3.5 h-3.5" />
-                    <span>Send to Cashier (Enter Pharmacist PIN)</span>
+                    <span>{sendToCashierLabel || 'Send to Cashier (Enter Pharmacist PIN)'}</span>
                   </button>
                 )}
               </div>
@@ -873,7 +874,7 @@ export default function SoloPOS({
                   onClick={handleSendToCashierClick}
                   className="w-full py-3 rounded-full bg-purple-600 text-white font-bold text-xs shadow-md"
                 >
-                  Send to Cashier (Pharmacist PIN) &rarr;
+                  {sendToCashierLabel || 'Send to Cashier (Pharmacist PIN) →'}
                 </button>
               )}
             </div>

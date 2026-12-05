@@ -1061,28 +1061,39 @@ export function registerHospitalRoutes(app, { db, getAuthUser }) {
       const user = getAuthUser(req);
       const orgId = user?.organization_id || user?.id || 1;
       const orderId = req.params.id;
-      const { payment_method = 'Cash', reference_code = '' } = req.body || {};
+      const { payment_method = 'Cash', reference_code = '', skip_sale_record = false, items: overrideItems } = req.body || {};
 
       const order = db.prepare('SELECT * FROM hospital_pharmacy_orders WHERE id = ?').get(orderId);
       if (!order) return res.status(404).json({ error: 'Pharmacy order not found' });
 
       let items = [];
-      try { items = JSON.parse(order.items_json || '[]'); } catch (e) {}
+      try { items = Array.isArray(overrideItems) && overrideItems.length > 0 ? overrideItems : JSON.parse(order.items_json || '[]'); } catch (e) {}
 
-      const saleInfo = recordPharmacySaleAndDeductStock(orgId, {
-        customer_name: order.patient_name || `Walk-In #${order.ticket_number}`,
-        customer_phone: order.patient_phone || '',
-        payment_method,
-        prescribing_doctor: order.served_by_name,
-        prescription_number: order.ticket_number,
-        items
-      });
+      let saleInfo = { receiptNumber: order.ticket_number };
+      if (!skip_sale_record) {
+        saleInfo = recordPharmacySaleAndDeductStock(orgId, {
+          customer_name: order.patient_name || `Walk-In #${order.ticket_number}`,
+          customer_phone: order.patient_phone || '',
+          payment_method,
+          prescribing_doctor: order.served_by_name,
+          prescription_number: order.ticket_number,
+          items
+        });
+      }
 
+      const finalTotal = items.reduce((s, it) => s + Number(it.total_price || (Number(it.unit_price || 0) * Number(it.quantity || 1))), 0);
       db.prepare(`
         UPDATE hospital_pharmacy_orders
-        SET status = 'paid', payment_method = ?, reference_code = ?, cashier_name = ?, paid_at = datetime('now')
+        SET items_json = ?, total_amount = ?, status = 'paid', payment_method = ?, reference_code = ?, cashier_name = ?, paid_at = datetime('now')
         WHERE id = ?
-      `).run(payment_method, reference_code, user?.name || 'Cashier', orderId);
+      `).run(JSON.stringify(items), finalTotal || order.total_amount, payment_method, reference_code, user?.name || 'Cashier', orderId);
+
+      if (order.prescription_id) {
+        db.prepare('UPDATE hospital_prescriptions SET status = "dispensed" WHERE id = ?').run(order.prescription_id);
+      }
+      if (order.visit_id) {
+        db.prepare('UPDATE hospital_visits SET stage = "completed", status = "discharged", discharged_at = datetime("now") WHERE id = ?').run(order.visit_id);
+      }
 
       res.json({
         success: true,

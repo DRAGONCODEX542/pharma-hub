@@ -129,9 +129,10 @@ export default function HospitalHub({
 
   // Dual-mode Hospital Pharmacy states
   const [pharmacySubTab, setPharmacySubTab] = useState('prescriptions'); // 'prescriptions' | 'pos' | 'returned' | 'stock'
-  const [posLoadedCart, setPosLoadedCart] = useState([]);
+  const [posLoadedCart, setPosLoadedCart] = useState(null);
   const [posLoadedCustomer, setPosLoadedCustomer] = useState(null);
   const [activeLoadedPrescription, setActiveLoadedPrescription] = useState(null);
+  const [activeReturnedOrder, setActiveReturnedOrder] = useState(null); // { order, pin_code, admin_override, override_reason }
   const [stockSearchQuery, setStockSearchQuery] = useState('');
   const [stockCategoryFilter, setStockCategoryFilter] = useState('All');
   const [dispenseAgreements, setDispenseAgreements] = useState({});
@@ -655,9 +656,81 @@ export default function HospitalHub({
     setPinActionModal({ type: 'presc', presc, agreedItems });
   };
 
-  const requestPharmacistPinForWalkIn = (walkInPayload) => {
+  const requestPharmacistPinForWalkIn = async (walkInPayload) => {
+    // If revising a Cashier-returned order inside Walk-In POS, directly resubmit using its unlocked PIN!
+    if (activeReturnedOrder) {
+      try {
+        const res = await authFetch(`/api/hospital/pharmacy-orders/${activeReturnedOrder.order.id}/resubmit`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: walkInPayload.items,
+            pin_code: activeReturnedOrder.pin_code,
+            admin_override: activeReturnedOrder.admin_override,
+            override_reason: activeReturnedOrder.override_reason
+          })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          showToast(data.message, 'success');
+          if (walkInPayload.onSuccessClear) walkInPayload.onSuccessClear();
+          setActiveReturnedOrder(null);
+          setPosLoadedCart(null);
+          setPosLoadedCustomer(null);
+          setPharmacySubTab('returned');
+          refreshAllHospitalData();
+        } else {
+          showToast(data.error || 'Failed to resubmit revised order', 'error');
+        }
+      } catch {
+        showToast('Error resubmitting revised order', 'error');
+      }
+      return;
+    }
+
     setPharmacistPinInput('');
     setPinActionModal({ type: 'walkin', walkInPayload });
+  };
+
+  // Load unlocked returned order into Walk-In POS Pharmacy counter (with current items or clean slate)
+  const handleLoadReturnedOrderIntoPOS = (unlockedData, startFresh = false) => {
+    const mappedItems = startFresh ? [] : (unlockedData.items || unlockedData.order?.items || []).map(it => {
+      const drug = medicines.find(m =>
+        (it.medicine_id && String(m.id) === String(it.medicine_id)) ||
+        (m.brand_name && m.brand_name.toLowerCase() === ((it.medicine_name || it.name) || '').toLowerCase()) ||
+        (m.molecule_name && m.molecule_name.toLowerCase() === ((it.medicine_name || it.name) || '').toLowerCase())
+      );
+      return {
+        drugId: drug?.id || it.medicine_id || Math.floor(Math.random() * 10000),
+        name: drug?.brand_name || it.medicine_name || it.name || 'Medication',
+        dosage: drug?.strength || it.dosage || '',
+        unitType: it.unit_type || 'unit',
+        unitPrice: Number(it.unit_price || drug?.unit_price || drug?.pack_price || 50),
+        quantity: Number(it.quantity || 1),
+        maxStock: Number(drug?.total_packs ?? drug?.stock_boxes ?? 999)
+      };
+    });
+
+    setPosLoadedCart(mappedItems);
+    setPosLoadedCustomer({
+      name: unlockedData.order?.patient_name || '',
+      phone: unlockedData.order?.patient_phone || ''
+    });
+    setActiveLoadedPrescription(null);
+    setActiveReturnedOrder({
+      order: unlockedData.order,
+      pin_code: unlockedData.pin_code,
+      admin_override: unlockedData.admin_override,
+      override_reason: unlockedData.override_reason
+    });
+    setEditingReturnedOrder(null);
+    setPharmacySubTab('pos');
+    showToast(
+      startFresh
+        ? `Opened fresh Walk-In POS cart to remake ${unlockedData.order.ticket_number}!`
+        : `Loaded ${unlockedData.order.ticket_number} into Walk-In POS for full editing!`,
+      'success'
+    );
   };
 
   const handleConfirmPharmacistPinSubmit = async (e) => {
@@ -781,7 +854,21 @@ export default function HospitalHub({
           body: JSON.stringify({})
         }).catch(() => {});
         setActiveLoadedPrescription(null);
-        setPosLoadedCart([]);
+        setPosLoadedCart(null);
+        setPosLoadedCustomer(null);
+      }
+      if (activeReturnedOrder?.order?.id) {
+        await authFetch(`/api/hospital/pharmacy-orders/${activeReturnedOrder.order.id}/pay`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            skip_sale_record: true,
+            payment_method: salePayload.payment_method,
+            items: salePayload.items
+          })
+        }).catch(() => {});
+        setActiveReturnedOrder(null);
+        setPosLoadedCart(null);
         setPosLoadedCustomer(null);
       }
       refreshAllHospitalData();
@@ -1671,14 +1758,41 @@ export default function HospitalHub({
               {/* SUB-TAB 2: WALK-IN POS WITH PIN SEND TO CASHIER (NO CUSTOMER NAME REQUIRED) */}
               {pharmacySubTab === 'pos' && (
                 <div className="space-y-4">
-                  <div className="p-3.5 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-xs text-purple-800 dark:text-purple-200 flex items-center justify-between">
-                    <span><strong>Shared Pharmacy Counter Mode:</strong> Customer name & phone are optional. Build the basket and click <strong>Send to Cashier</strong> using your personal 4-digit Pharmacist PIN.</span>
-                  </div>
+                  {activeReturnedOrder ? (
+                    <div className="p-4 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-900 dark:text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <p className="font-black text-sm text-rose-700 dark:text-rose-300">
+                          Redoing Returned Order: {activeReturnedOrder.order.ticket_number} ({activeReturnedOrder.order.patient_name})
+                        </p>
+                        <p className="text-[11px] mt-0.5">
+                          Unlocked for {activeReturnedOrder.order.served_by_name}
+                          {activeReturnedOrder.order.return_reason ? ` • Cashier note: "${activeReturnedOrder.order.return_reason}"` : ''}.
+                          Add, remove, or swap medicines below, then click <strong>Send Revised Order to Cashier</strong>!
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveReturnedOrder(null);
+                          setPosLoadedCart([]);
+                          setPosLoadedCustomer({ name: '', phone: '' });
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 text-rose-600 font-bold shrink-0 border border-rose-500/20"
+                      >
+                        Cancel Revision
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-xs text-purple-800 dark:text-purple-200 flex items-center justify-between">
+                      <span><strong>Shared Pharmacy Counter Mode:</strong> Customer name & phone are optional. Build the basket and click <strong>Send to Cashier</strong> using your personal 4-digit Pharmacist PIN.</span>
+                    </div>
+                  )}
                   <SoloPOS
                     drugs={medicines}
                     currency={curr}
                     onCompleteSale={handleHospitalPOSSale}
                     onSendToCashier={requestPharmacistPinForWalkIn}
+                    sendToCashierLabel={activeReturnedOrder ? `Send Revised ${activeReturnedOrder.order.ticket_number} to Cashier →` : null}
                     showToast={showToast}
                     externalCart={posLoadedCart}
                     externalCustomer={posLoadedCustomer}
@@ -2248,13 +2362,39 @@ export default function HospitalHub({
                 </div>
               ))}
             </div>
-            <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-white/5">
-              <span className="font-black text-sm text-purple-600">
-                New Total: {curr} {editingReturnedOrder.items.filter(i => i.selected !== false).reduce((s, i) => s + (Number(i.unit_price || 0) * Number(i.quantity || 1)), 0).toLocaleString()}
-              </span>
-              <button type="button" onClick={handleResubmitReturnedOrder} className="px-5 py-2.5 rounded-xl bg-purple-600 text-white font-bold">
-                Send Revised Order to Cashier &rarr;
-              </button>
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-white/5">
+              <div className="flex items-center justify-between">
+                <span className="font-black text-sm text-purple-600">
+                  Quick Total: {curr} {editingReturnedOrder.items.filter(i => i.selected !== false).reduce((s, i) => s + (Number(i.unit_price || 0) * Number(i.quantity || 1)), 0).toLocaleString()}
+                </span>
+                <button type="button" onClick={handleResubmitReturnedOrder} className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold">
+                  Send Quick Revision &rarr;
+                </button>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 space-y-2">
+                <p className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                  Or open the full Walk-In POS Pharmacy area to swap drugs, pick cheaper brands, or remake the whole order:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleLoadReturnedOrderIntoPOS(editingReturnedOrder, false)}
+                    className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center space-x-1"
+                  >
+                    <ShoppingCart className="w-3.5 h-3.5" />
+                    <span>Edit Items in Walk-In POS &rarr;</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleLoadReturnedOrderIntoPOS(editingReturnedOrder, true)}
+                    className="py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold flex items-center justify-center space-x-1"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Remake Fresh Order in POS &rarr;</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
