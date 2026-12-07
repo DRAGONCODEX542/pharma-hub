@@ -10,8 +10,10 @@ import {
   ArrowUpRight,
   ArrowDownLeft,
   Sparkles,
-  X
+  X,
+  Pill
 } from 'lucide-react';
+import HospitalPharmacyStock from './HospitalPharmacyStock';
 
 const SERVICE_CATEGORIES = ['All', 'Consultation', 'Lab Test', 'Imaging', 'Nursing Procedure', 'Surgery', 'Ward Bed', 'Other'];
 const SUPPLY_CATEGORIES = ['All', 'Consumable', 'Surgical Tool', 'Sterile Pack', 'PPE & Hygiene', 'Ward Linen & Beds', 'Oxygen & Gases'];
@@ -20,12 +22,14 @@ export default function SuppliesAndServicesTab({
   servicesCatalog = [],
   suppliesCatalog = [],
   supplyLogs = [],
+  medicines = [],
   currency = 'KSh',
   authFetch,
   showToast,
-  onRefresh
+  onRefresh,
+  onRefreshMedicines
 }) {
-  const [subTab, setSubTab] = useState('services'); // 'services' | 'supplies'
+  const [subTab, setSubTab] = useState('services'); // 'services' | 'supplies' | 'pharmacy_stock'
   const [serviceCat, setServiceCat] = useState('All');
   const [supplyCat, setSupplyCat] = useState('All');
   const [searchQ, setSearchQ] = useState('');
@@ -129,16 +133,17 @@ export default function SuppliesAndServicesTab({
   };
 
   const lowSupplies = suppliesCatalog.filter(s => s.quantity <= (s.min_alert_level || 10));
+  const lowPharmacyMeds = medicines.filter(m => Number(m.total_packs || 0) <= Number(m.min_stock_alert || 10));
 
   return (
     <div className="space-y-5">
       {/* Top Switcher Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3 rounded-3xl border border-slate-200 dark:border-white/10 shadow-sm">
-        <div className="flex items-center space-x-2">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3 rounded-3xl border border-slate-200 dark:border-white/10 shadow-sm">
+        <div className="flex items-center space-x-2 overflow-x-auto pb-1 lg:pb-0">
           <button
             type="button"
             onClick={() => setSubTab('services')}
-            className={`px-4 py-2 rounded-2xl font-bold text-xs flex items-center space-x-1.5 transition ${
+            className={`px-4 py-2 rounded-2xl font-bold text-xs flex items-center space-x-1.5 transition shrink-0 ${
               subTab === 'services' ? 'bg-amber-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
@@ -150,42 +155,70 @@ export default function SuppliesAndServicesTab({
           <button
             type="button"
             onClick={() => setSubTab('supplies')}
-            className={`px-4 py-2 rounded-2xl font-bold text-xs flex items-center space-x-1.5 transition ${
+            className={`px-4 py-2 rounded-2xl font-bold text-xs flex items-center space-x-1.5 transition shrink-0 ${
               subTab === 'supplies' ? 'bg-teal-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
             <Package className="w-3.5 h-3.5" />
-            <span>Hospital Supplies & Surgical Tools Stock</span>
+            <span>Hospital Supplies &amp; Surgical Tools Stock</span>
             {lowSupplies.length > 0 && (
               <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">{lowSupplies.length} Low</span>
             )}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab('pharmacy_stock')}
+            className={`px-4 py-2 rounded-2xl font-bold text-xs flex items-center space-x-1.5 transition shrink-0 ${
+              subTab === 'pharmacy_stock' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Pill className="w-3.5 h-3.5" />
+            <span>Pharmacy Stock &amp; Pricing</span>
+            <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px]">{medicines.length}</span>
+            {lowPharmacyMeds.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">{lowPharmacyMeds.length} Low</span>
+            )}
+          </button>
         </div>
 
-        <div className="flex items-center space-x-2">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Search..."
-              value={searchQ}
-              onChange={e => setSearchQ(e.target.value)}
-              className="pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-xs"
-            />
+        {subTab !== 'pharmacy_stock' && (
+          <div className="flex items-center space-x-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search..."
+                value={searchQ}
+                onChange={e => setSearchQ(e.target.value)}
+                className="pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-xs"
+              />
+            </div>
+            {subTab === 'services' ? (
+              <button onClick={() => setShowAddService(true)} className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs flex items-center space-x-1">
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Service / Surgery</span>
+              </button>
+            ) : (
+              <button onClick={() => setShowAddSupply(true)} className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center space-x-1">
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Supply / Surgical Tool</span>
+              </button>
+            )}
           </div>
-          {subTab === 'services' ? (
-            <button onClick={() => setShowAddService(true)} className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs flex items-center space-x-1">
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Service / Surgery</span>
-            </button>
-          ) : (
-            <button onClick={() => setShowAddSupply(true)} className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center space-x-1">
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Supply / Surgical Tool</span>
-            </button>
-          )}
-        </div>
+        )}
       </div>
+
+      {/* 3. PHARMACY STOCK, BATCH RECEIVING & PRICING */}
+      {subTab === 'pharmacy_stock' && (
+        <HospitalPharmacyStock
+          medicines={medicines}
+          currency={currency}
+          authFetch={authFetch}
+          onRefreshMedicines={onRefreshMedicines}
+          showToast={showToast}
+        />
+      )}
 
       {/* 1. HOSPITAL SERVICE PRICING TARIFF */}
       {subTab === 'services' && (

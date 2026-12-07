@@ -2076,10 +2076,12 @@ export default function HospitalHub({
               servicesCatalog={servicesCatalog}
               suppliesCatalog={suppliesCatalog}
               supplyLogs={supplyLogs}
+              medicines={medicines}
               currency={curr}
               authFetch={authFetch}
               showToast={showToast}
               onRefresh={fetchServicesAndSupplies}
+              onRefreshMedicines={fetchMedicines}
             />
           )}
 
