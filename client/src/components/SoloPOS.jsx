@@ -28,6 +28,7 @@ export default function SoloPOS({
   onCompleteSale,
   onSendToCashier = null,
   sendToCashierLabel = null,
+  cashierOnlyMode = false,
   isSubmitting = false,
   showToast,
   externalCart = null,
@@ -294,7 +295,7 @@ export default function SoloPOS({
               : 'bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400'
           }`}>
             <span className="w-4.5 h-4.5 rounded-full bg-black/10 dark:bg-white/10 flex items-center justify-center text-[10px] font-black">3</span>
-            <span>Finish & Pay</span>
+            <span>{cashierOnlyMode ? 'Send to Cashier' : 'Finish & Pay'}</span>
           </div>
         </div>
 
@@ -593,112 +594,126 @@ export default function SoloPOS({
               )}
             </div>
 
-            {/* Payment Methods */}
+            {/* Payment Methods / Cashier-Only Handover */}
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-              <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-tight block">
-                Payment Method
-              </span>
+              {!cashierOnlyMode && (
+                <>
+                  <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-tight block">
+                    Payment Method
+                  </span>
 
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPaymentMode('cash')}
-                  className={`py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center gap-1 border transition ${
-                    paymentMode === 'cash'
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                      : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <Banknote className="w-4 h-4" />
-                  <span>Cash</span>
-                </button>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMode('cash')}
+                      className={`py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center gap-1 border transition ${
+                        paymentMode === 'cash'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                          : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Banknote className="w-4 h-4" />
+                      <span>Cash</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => setPaymentMode('mpesa')}
-                  className={`py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center gap-1 border transition ${
-                    paymentMode === 'mpesa'
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                      : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <Smartphone className="w-4 h-4" />
-                  <span>M-Pesa</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMode('mpesa')}
+                      className={`py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center gap-1 border transition ${
+                        paymentMode === 'mpesa'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                          : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Smartphone className="w-4 h-4" />
+                      <span>M-Pesa</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => setPaymentMode('credit')}
-                  className={`py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center gap-1 border transition ${
-                    paymentMode === 'credit'
-                      ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
-                      : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <UserCheck className="w-4 h-4" />
-                  <span>Credit</span>
-                </button>
-              </div>
-
-              {/* Patient Loan Details */}
-              {paymentMode === 'credit' && (
-                <div className="p-3.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 space-y-2 animate-fade-in">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-300">
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    <span>Customer Credit Details</span>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMode('credit')}
+                      className={`py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center gap-1 border transition ${
+                        paymentMode === 'credit'
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                          : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <UserCheck className="w-4 h-4" />
+                      <span>Credit</span>
+                    </button>
                   </div>
-                  <input
-                    type="text"
-                    placeholder="Customer Name (required)"
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 focus:outline-none focus:ring-1 focus:ring-amber-500"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Customer Phone (e.g. 0712345678)"
-                    value={customerPhone}
-                    onChange={(e) => setCustomerPhone(e.target.value)}
-                    className="w-full px-3 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 focus:outline-none focus:ring-1 focus:ring-amber-500"
-                  />
+
+                  {/* Patient Loan Details */}
+                  {paymentMode === 'credit' && (
+                    <div className="p-3.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 space-y-2 animate-fade-in">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>Customer Credit Details</span>
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="Customer Name (required)"
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        className="w-full px-3 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Customer Phone (e.g. 0712345678)"
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value)}
+                        className="w-full px-3 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+
+              {cashierOnlyMode && (
+                <div className="p-2.5 rounded-2xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200/80 dark:border-purple-800/50 text-[11px] font-semibold text-purple-800 dark:text-purple-200">
+                  Cashier-Only Settlement: Pharmacy prepares the basket and sends it to Cashier &amp; Billing for payment.
                 </div>
               )}
 
-              {/* Total & Complete Sale */}
+              {/* Total & Checkout / Send to Cashier */}
               <div className="pt-2">
                 <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Total Payable</span>
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    {cashierOnlyMode ? 'Estimated Order Total' : 'Total Payable'}
+                  </span>
                   <span className="text-xl font-extrabold text-emerald-700 dark:text-emerald-400">
                     {currency} {cartTotal.toLocaleString()}
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={cart.length === 0 || isSubmitting}
-                  onClick={handleCheckout}
-                  className={`w-full py-3.5 rounded-full font-bold text-sm text-white flex items-center justify-center gap-2 shadow-lg transition-all duration-150 ${
-                    cart.length === 0 || isSubmitting
-                      ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
-                      : 'bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] shadow-emerald-600/25 cursor-pointer'
-                  }`}
-                >
-                  {isSubmitting ? (
-                    <span>Processing Sale...</span>
-                  ) : (
-                    <>
-                      <CheckCircle className="w-4 h-4" />
-                      <span>Complete Sale ({currency} {cartTotal.toLocaleString()})</span>
-                    </>
-                  )}
-                </button>
+                {!cashierOnlyMode && (
+                  <button
+                    type="button"
+                    disabled={cart.length === 0 || isSubmitting}
+                    onClick={handleCheckout}
+                    className={`w-full py-3.5 rounded-full font-bold text-sm text-white flex items-center justify-center gap-2 shadow-lg transition-all duration-150 ${
+                      cart.length === 0 || isSubmitting
+                        ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed'
+                        : 'bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] shadow-emerald-600/25 cursor-pointer'
+                    }`}
+                  >
+                    {isSubmitting ? (
+                      <span>Processing Sale...</span>
+                    ) : (
+                      <>
+                        <CheckCircle className="w-4 h-4" />
+                        <span>Complete Sale ({currency} {cartTotal.toLocaleString()})</span>
+                      </>
+                    )}
+                  </button>
+                )}
 
                 {onSendToCashier && (
                   <button
                     type="button"
                     disabled={cart.length === 0 || isSubmitting}
                     onClick={handleSendToCashierClick}
-                    className={`w-full mt-2 py-3 rounded-full font-bold text-xs text-white flex items-center justify-center gap-2 shadow-md transition-all duration-150 ${
+                    className={`w-full ${cashierOnlyMode ? 'py-3.5 text-sm' : 'mt-2 py-3 text-xs'} rounded-full font-bold text-white flex items-center justify-center gap-2 shadow-md transition-all duration-150 ${
                       cart.length === 0 || isSubmitting
                         ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                         : 'bg-purple-600 hover:bg-purple-500 active:scale-[0.98] shadow-purple-600/25 cursor-pointer'
@@ -803,76 +818,80 @@ export default function SoloPOS({
             </div>
 
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPaymentMode('cash')}
-                  className={`py-2 rounded-xl text-xs font-bold text-center ${
-                    paymentMode === 'cash'
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  Cash
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentMode('mpesa')}
-                  className={`py-2 rounded-xl text-xs font-bold text-center ${
-                    paymentMode === 'mpesa'
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  M-Pesa
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentMode('credit')}
-                  className={`py-2 rounded-xl text-xs font-bold text-center ${
-                    paymentMode === 'credit'
-                      ? 'bg-amber-600 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  Credit
-                </button>
-              </div>
+              {!cashierOnlyMode && (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMode('cash')}
+                      className={`py-2 rounded-xl text-xs font-bold text-center ${
+                        paymentMode === 'cash'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      Cash
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMode('mpesa')}
+                      className={`py-2 rounded-xl text-xs font-bold text-center ${
+                        paymentMode === 'mpesa'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      M-Pesa
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMode('credit')}
+                      className={`py-2 rounded-xl text-xs font-bold text-center ${
+                        paymentMode === 'credit'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      Credit
+                    </button>
+                  </div>
 
-              {paymentMode === 'credit' && (
-                <div className="space-y-2">
-                  <input
-                    type="text"
-                    placeholder="Customer Name"
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    className="w-full px-3 py-2 text-xs rounded-xl bg-slate-100 dark:bg-slate-800"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Customer Phone"
-                    value={customerPhone}
-                    onChange={(e) => setCustomerPhone(e.target.value)}
-                    className="w-full px-3 py-2 text-xs rounded-xl bg-slate-100 dark:bg-slate-800"
-                  />
-                </div>
+                  {paymentMode === 'credit' && (
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        placeholder="Customer Name"
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-slate-100 dark:bg-slate-800"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Customer Phone"
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value)}
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-slate-100 dark:bg-slate-800"
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={cart.length === 0 || isSubmitting}
+                    onClick={handleCheckout}
+                    className="w-full py-3.5 rounded-full bg-emerald-600 text-white font-bold text-sm shadow-md"
+                  >
+                    Complete Sale ({currency} {cartTotal.toLocaleString()})
+                  </button>
+                </>
               )}
-
-              <button
-                type="button"
-                disabled={cart.length === 0 || isSubmitting}
-                onClick={handleCheckout}
-                className="w-full py-3.5 rounded-full bg-emerald-600 text-white font-bold text-sm shadow-md"
-              >
-                Complete Sale ({currency} {cartTotal.toLocaleString()})
-              </button>
 
               {onSendToCashier && (
                 <button
                   type="button"
                   disabled={cart.length === 0 || isSubmitting}
                   onClick={handleSendToCashierClick}
-                  className="w-full py-3 rounded-full bg-purple-600 text-white font-bold text-xs shadow-md"
+                  className="w-full py-3.5 rounded-full bg-purple-600 text-white font-bold text-xs shadow-md"
                 >
                   {sendToCashierLabel || 'Send to Cashier (Pharmacist PIN) →'}
                 </button>

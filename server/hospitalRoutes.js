@@ -2163,4 +2163,176 @@ export function registerHospitalRoutes(app, { db, getAuthUser }) {
       res.status(500).json({ error: err.message });
     }
   });
+
+  // ============================================================================
+  // HOSPITAL PHARMACY STOCK ALERTS & INTEGRATED STOCK RECEIVING + AP SYNC
+  // ============================================================================
+  app.get('/api/hospital/pharmacy/stock-alerts', (req, res) => {
+    try {
+      const user = getAuthUser(req);
+      const orgId = user?.organization_id || user?.id || 1;
+
+      const lowStock = db.prepare(`
+        SELECT m.id, m.brand_name, mol.name as molecule_name, m.strength,
+               COALESCE(pmp.min_stock_alert, m.min_stock_alert, 10) as effective_min_alert,
+               COALESCE(SUM(b.packs_available), 0) as total_packs
+        FROM medicines m
+        JOIN molecules mol ON m.molecule_id = mol.id
+        LEFT JOIN pharmacy_medicine_prices pmp ON pmp.medicine_id = m.id AND pmp.user_id = ?
+        LEFT JOIN batches b ON m.id = b.medicine_id AND b.status = 'active' AND b.user_id = ?
+        GROUP BY m.id
+        HAVING COALESCE(SUM(b.packs_available), 0) <= effective_min_alert
+        ORDER BY total_packs ASC, m.brand_name ASC
+        LIMIT 30
+      `).all(orgId, orgId);
+
+      const expiringBatches = db.prepare(`
+        SELECT b.id, b.medicine_id, b.batch_number, b.supplier, b.packs_available, b.expiry_date, b.cost_price_per_pack,
+               m.brand_name, m.strength, mol.name as molecule_name,
+               CAST(julianday(b.expiry_date) - julianday('now') AS INTEGER) as days_left
+        FROM batches b
+        JOIN medicines m ON b.medicine_id = m.id
+        LEFT JOIN molecules mol ON m.molecule_id = mol.id
+        WHERE b.user_id = ? AND b.status = 'active' AND b.packs_available > 0
+          AND julianday(b.expiry_date) - julianday('now') <= 90
+        ORDER BY b.expiry_date ASC
+        LIMIT 30
+      `).all(orgId);
+
+      const recentBatches = db.prepare(`
+        SELECT b.id, b.medicine_id, b.batch_number, b.supplier, b.packs_received, b.packs_available,
+               b.cost_price_per_pack, b.expiry_date, b.received_date,
+               m.brand_name, m.strength
+        FROM batches b
+        JOIN medicines m ON b.medicine_id = m.id
+        WHERE b.user_id = ?
+        ORDER BY b.id DESC
+        LIMIT 15
+      `).all(orgId);
+
+      res.json({
+        low_stock: lowStock,
+        expiring_soon: expiringBatches.filter(b => b.days_left >= 0),
+        expired: expiringBatches.filter(b => b.days_left < 0),
+        recent_batches: recentBatches
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/hospital/pharmacy/receive-stock', (req, res) => {
+    try {
+      const user = getAuthUser(req);
+      const orgId = user?.organization_id || user?.id || 1;
+      const {
+        medicine_id, batch_number, supplier = '', cost_price_per_pack = 0,
+        packs_received, manufacture_date = null, expiry_date,
+        pack_price, strip_price, unit_price, min_stock_alert,
+        allow_strip_sales = true, allow_unit_sales = true,
+        record_ap_bill = false, invoice_ref = '', due_date = ''
+      } = req.body;
+
+      if (!medicine_id || !batch_number || !expiry_date || packs_received == null || Number(packs_received) <= 0) {
+        return res.status(400).json({ error: 'Medicine, batch number, positive packs received, and expiry date are required.' });
+      }
+
+      const med = db.prepare('SELECT id, brand_name, units_per_pack, units_per_strip FROM medicines WHERE id = ?').get(Number(medicine_id));
+      if (!med) return res.status(404).json({ error: 'Medicine not found.' });
+
+      const cleanBatch = String(batch_number).trim();
+      const existingBatch = db.prepare(`
+        SELECT id, packs_available, packs_received
+        FROM batches
+        WHERE medicine_id = ? AND LOWER(batch_number) = LOWER(?) AND status = 'active' AND user_id = ?
+      `).get(Number(medicine_id), cleanBatch, orgId);
+
+      let batchId;
+      let isToppedUp = false;
+      if (existingBatch) {
+        isToppedUp = true;
+        batchId = existingBatch.id;
+        db.prepare(`
+          UPDATE batches
+          SET packs_received = packs_received + ?,
+              packs_available = packs_available + ?,
+              cost_price_per_pack = CASE WHEN ? > 0 THEN ? ELSE cost_price_per_pack END,
+              supplier = COALESCE(NULLIF(?, ''), supplier),
+              expiry_date = COALESCE(?, expiry_date)
+          WHERE id = ?
+        `).run(Number(packs_received), Number(packs_received), Number(cost_price_per_pack), Number(cost_price_per_pack), supplier, expiry_date, batchId);
+      } else {
+        const ins = db.prepare(`
+          INSERT INTO batches (
+            medicine_id, batch_number, supplier, cost_price_per_pack,
+            packs_received, packs_available, loose_units_available,
+            manufacture_date, expiry_date, received_date, status, user_id
+          ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'active', ?)
+        `).run(
+          Number(medicine_id), cleanBatch, supplier, Number(cost_price_per_pack || 0),
+          Number(packs_received), Number(packs_received), manufacture_date || null, expiry_date,
+          new Date().toISOString().slice(0, 10), orgId
+        );
+        batchId = ins.lastInsertRowid;
+      }
+
+      // Sync retail & wholesale prices to pharmacy_medicine_prices scoped to orgId
+      if (pack_price != null && Number(pack_price) > 0) {
+        db.prepare(`
+          INSERT INTO pharmacy_medicine_prices (
+            user_id, medicine_id, pack_price, strip_price, unit_price, wholesale_pack_price, min_stock_alert, allow_strip_sales, allow_unit_sales, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(user_id, medicine_id) DO UPDATE SET
+            pack_price = excluded.pack_price,
+            strip_price = COALESCE(excluded.strip_price, strip_price),
+            unit_price = COALESCE(excluded.unit_price, unit_price),
+            wholesale_pack_price = CASE WHEN excluded.wholesale_pack_price > 0 THEN excluded.wholesale_pack_price ELSE wholesale_pack_price END,
+            min_stock_alert = COALESCE(excluded.min_stock_alert, min_stock_alert),
+            allow_strip_sales = excluded.allow_strip_sales,
+            allow_unit_sales = excluded.allow_unit_sales,
+            updated_at = excluded.updated_at
+        `).run(
+          orgId,
+          Number(medicine_id),
+          Number(pack_price),
+          strip_price != null && strip_price !== '' ? Number(strip_price) : null,
+          unit_price != null && unit_price !== '' ? Number(unit_price) : null,
+          Number(cost_price_per_pack || 0) > 0 ? Number(cost_price_per_pack) : null,
+          min_stock_alert != null ? Number(min_stock_alert) : 10,
+          allow_strip_sales ? 1 : 0,
+          allow_unit_sales ? 1 : 0,
+          new Date().toISOString()
+        );
+      }
+
+      // Optional Accountant Accounts Payable (Supplier Bill) auto-sync
+      let apBillId = null;
+      const totalPurchaseCost = Number(packs_received) * Number(cost_price_per_pack || 0);
+      if (record_ap_bill && totalPurchaseCost > 0) {
+        const billIns = db.prepare(`
+          INSERT INTO hospital_vendor_bills (organization_id, vendor_name, category, invoice_ref, items_bought, total_amount, due_date, notes)
+          VALUES (?, ?, 'Drug & Medical Supplier', ?, ?, ?, ?, ?)
+        `).run(
+          orgId,
+          (supplier || 'Pharmaceutical Supplier').trim(),
+          invoice_ref || `GRN-${cleanBatch}`,
+          `${med.brand_name} x ${packs_received} packs (Batch ${cleanBatch})`,
+          totalPurchaseCost,
+          due_date || '',
+          `Auto-logged from Hospital Pharmacy Stock Intake by ${user?.name || 'Pharmacist'}`
+        );
+        apBillId = billIns.lastInsertRowid;
+      }
+
+      res.status(201).json({
+        success: true,
+        batch_id: batchId,
+        isToppedUp,
+        ap_bill_id: apBillId,
+        message: `${isToppedUp ? 'Topped up' : 'Received'} ${packs_received} packs of ${med.brand_name} (Batch ${cleanBatch})${apBillId ? ' & logged Supplier Bill for Accountant' : ''}.`
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
 }

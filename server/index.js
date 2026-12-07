@@ -2500,7 +2500,7 @@ app.get('/api/medicines', (req, res) => {
 app.get('/api/medicines/:id', (req, res) => {
   try {
     const user = getAuthUser(req);
-    const activeUserId = user ? user.id : -1;
+    const activeUserId = user ? (user.organization_id || user.id) : -1;
     const med = db.prepare(`
       SELECT m.*, mol.name as molecule_name, mol.therapeutic_class, mol.description as molecule_description,
              COALESCE(pmp.pack_price, m.pack_price) as pack_price,
@@ -2533,7 +2533,7 @@ app.get('/api/medicines/:id', (req, res) => {
 app.get('/api/medicines/:id/alternatives', (req, res) => {
   try {
     const user = getAuthUser(req);
-    const activeUserId = user ? user.id : -1;
+    const activeUserId = user ? (user.organization_id || user.id) : -1;
     const target = db.prepare(`
       SELECT m.id, m.molecule_id, m.brand_name, m.brand_tier,
              COALESCE(pmp.pack_price, m.pack_price) as pack_price,
@@ -2644,14 +2644,17 @@ app.post('/api/medicines', (req, res) => {
 
     const medicineId = result.lastInsertRowid;
 
+    const user = getAuthUser(req);
+    const activeUserId = user ? (user.organization_id || user.id) : -1;
+
     // If initial batch provided
     if (initial_batch && initial_batch.batch_number && initial_batch.expiry_date) {
       const batchStmt = db.prepare(`
         INSERT INTO batches (
           medicine_id, batch_number, supplier, cost_price_per_pack,
           packs_received, packs_available, loose_units_available,
-          manufacture_date, expiry_date, received_date, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+          manufacture_date, expiry_date, received_date, status, user_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
       `);
       batchStmt.run(
         medicineId,
@@ -2663,8 +2666,35 @@ app.post('/api/medicines', (req, res) => {
         0,
         initial_batch.manufacture_date || null,
         initial_batch.expiry_date,
-        new Date().toISOString().split('T')[0]
+        new Date().toISOString().split('T')[0],
+        activeUserId
       );
+    }
+
+    if (activeUserId > 0) {
+      try {
+        db.prepare(`
+          INSERT INTO pharmacy_medicine_prices (
+            user_id, medicine_id, pack_price, strip_price, unit_price, wholesale_pack_price, min_stock_alert, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(user_id, medicine_id) DO UPDATE SET
+            pack_price = excluded.pack_price,
+            strip_price = excluded.strip_price,
+            unit_price = excluded.unit_price,
+            wholesale_pack_price = excluded.wholesale_pack_price,
+            min_stock_alert = excluded.min_stock_alert,
+            updated_at = excluded.updated_at
+        `).run(
+          activeUserId,
+          medicineId,
+          Number(pack_price),
+          Number(calcStripPrice),
+          Number(calcUnitPrice),
+          wholesale_pack_price ? Number(wholesale_pack_price) : null,
+          Number(min_stock_alert) || 10,
+          new Date().toISOString()
+        );
+      } catch (e) {}
     }
 
     res.json({ id: medicineId, success: true });
@@ -2713,7 +2743,7 @@ app.put('/api/medicines/:id', (req, res) => {
 app.patch('/api/medicines/:id/price', (req, res) => {
   try {
     const user = getAuthUser(req);
-    const activeUserId = user ? user.id : -1;
+    const activeUserId = user ? (user.organization_id || user.id) : -1;
     const medicineId = Number(req.params.id);
     const { pack_price, strip_price, unit_price, wholesale_pack_price, min_stock_alert, allow_strip_sales, allow_unit_sales } = req.body;
 
@@ -2781,7 +2811,7 @@ app.patch('/api/medicines/:id/price', (req, res) => {
 app.post('/api/batches', requireActiveSubscription, (req, res) => {
   try {
     const user = getAuthUser(req);
-    const activeUserId = user ? user.id : -1;
+    const activeUserId = user ? (user.organization_id || user.id) : -1;
     const {
       medicine_id, batch_number, supplier, cost_price_per_pack,
       packs_received, manufacture_date, expiry_date,

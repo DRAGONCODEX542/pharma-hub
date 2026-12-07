@@ -34,6 +34,7 @@ import {
   Calculator
 } from 'lucide-react';
 import SoloPOS from './SoloPOS';
+import HospitalPharmacyStock from './hospital/HospitalPharmacyStock';
 import {
   DOCTOR_SPECIALTIES,
   NURSE_SPECIALTIES,
@@ -130,13 +131,13 @@ export default function HospitalHub({
   const [selectedCheckInSpec, setSelectedCheckInSpec] = useState('General Practitioner');
 
   // Dual-mode Hospital Pharmacy states
-  const [pharmacySubTab, setPharmacySubTab] = useState('prescriptions'); // 'prescriptions' | 'pos' | 'returned' | 'stock'
+  const [pharmacySubTab, setPharmacySubTab] = useState('prescriptions'); // 'prescriptions' | 'pos' | 'sent' | 'returned' | 'stock'
+  const [sentToCashierOrders, setSentToCashierOrders] = useState([]);
   const [posLoadedCart, setPosLoadedCart] = useState(null);
   const [posLoadedCustomer, setPosLoadedCustomer] = useState(null);
   const [activeLoadedPrescription, setActiveLoadedPrescription] = useState(null);
   const [activeReturnedOrder, setActiveReturnedOrder] = useState(null); // { order, pin_code, admin_override, override_reason }
-  const [stockSearchQuery, setStockSearchQuery] = useState('');
-  const [stockCategoryFilter, setStockCategoryFilter] = useState('All');
+  const [cashTendered, setCashTendered] = useState('');
   const [dispenseAgreements, setDispenseAgreements] = useState({});
 
   // Modals
@@ -259,6 +260,7 @@ export default function HospitalHub({
       if (res.ok) {
         const data = await res.json();
         setReturnedOrders(data.returned_to_pharmacist || []);
+        setSentToCashierOrders(data.sent_to_cashier || []);
       }
     } catch (e) {}
   };
@@ -772,25 +774,57 @@ export default function HospitalHub({
         }
       } else if (pinActionModal.type === 'walkin') {
         const { walkInPayload } = pinActionModal;
-        const res = await authFetch('/api/hospital/pharmacy-orders', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            order_type: 'walk_in',
-            patient_name: walkInPayload.customer_name || '',
-            patient_phone: walkInPayload.customer_phone || '',
-            items: walkInPayload.items,
-            pin_code: pharmacistPinInput.trim()
-          })
-        });
-        const data = await res.json();
-        if (res.ok) {
-          showToast(data.message, 'success');
-          if (walkInPayload.onSuccessClear) walkInPayload.onSuccessClear();
-          setPinActionModal(null);
-          refreshAllHospitalData();
+        if (activeLoadedPrescription?.id) {
+          const res = await authFetch(`/api/hospital/prescriptions/${activeLoadedPrescription.id}/dispense`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              pin_code: pharmacistPinInput.trim(),
+              items: (walkInPayload.items || []).map(it => ({
+                medicine_id: it.drug_id || it.medicine_id || null,
+                medicine_name: it.medicine_name || it.name,
+                dosage: it.dosage || '1 dose',
+                frequency: 'As directed',
+                duration_days: 5,
+                quantity: Number(it.quantity || 1),
+                unit_price: Number(it.unit_price || 50),
+                instructions: it.dosage || ''
+              }))
+            })
+          });
+          const data = await res.json();
+          if (res.ok) {
+            showToast(data.message || 'Prescription basket sent to Cashier!', 'success');
+            if (walkInPayload.onSuccessClear) walkInPayload.onSuccessClear();
+            setActiveLoadedPrescription(null);
+            setPosLoadedCart(null);
+            setPosLoadedCustomer(null);
+            setPinActionModal(null);
+            refreshAllHospitalData();
+          } else {
+            showToast(data.error || 'Invalid Pharmacist PIN', 'error');
+          }
         } else {
-          showToast(data.error || 'Invalid Pharmacist PIN', 'error');
+          const res = await authFetch('/api/hospital/pharmacy-orders', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              order_type: 'walk_in',
+              patient_name: walkInPayload.customer_name || '',
+              patient_phone: walkInPayload.customer_phone || '',
+              items: walkInPayload.items,
+              pin_code: pharmacistPinInput.trim()
+            })
+          });
+          const data = await res.json();
+          if (res.ok) {
+            showToast(data.message, 'success');
+            if (walkInPayload.onSuccessClear) walkInPayload.onSuccessClear();
+            setPinActionModal(null);
+            refreshAllHospitalData();
+          } else {
+            showToast(data.error || 'Invalid Pharmacist PIN', 'error');
+          }
         }
       }
     } catch {
@@ -823,60 +857,6 @@ export default function HospitalHub({
     setPosLoadedCustomer({ name: `${presc.patient_name} (${presc.opd_number})`, phone: presc.phone || '' });
     setActiveLoadedPrescription(presc);
     setPharmacySubTab('pos');
-  };
-
-  // Complete POS Sale directly in Pharmacy
-  const handleHospitalPOSSale = async (salePayload) => {
-    const res = await authFetch('/api/sales', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        customer_name: salePayload.customer_name || 'Walk-in Patient',
-        customer_phone: salePayload.customer_phone || '',
-        payment_method: salePayload.payment_method === 'credit' ? 'loan' : salePayload.payment_method,
-        prescribing_doctor: activeLoadedPrescription?.doctor_name || '',
-        prescription_number: activeLoadedPrescription?.opd_number || '',
-        discount: Number(salePayload.discount || 0),
-        items: salePayload.items.map(it => ({
-          medicine_id: it.drug_id,
-          unit_type: it.unit_type || 'unit',
-          quantity: it.quantity,
-          unit_price: it.unit_price,
-          total_price: it.total_price || (it.unit_price * it.quantity),
-          dosage_instruction: it.dosage || ''
-        }))
-      })
-    });
-    const data = await res.json();
-    if (data.success) {
-      if (activeLoadedPrescription?.id) {
-        await authFetch(`/api/hospital/prescriptions/${activeLoadedPrescription.id}/dispense`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({})
-        }).catch(() => {});
-        setActiveLoadedPrescription(null);
-        setPosLoadedCart(null);
-        setPosLoadedCustomer(null);
-      }
-      if (activeReturnedOrder?.order?.id) {
-        await authFetch(`/api/hospital/pharmacy-orders/${activeReturnedOrder.order.id}/pay`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            skip_sale_record: true,
-            payment_method: salePayload.payment_method,
-            items: salePayload.items
-          })
-        }).catch(() => {});
-        setActiveReturnedOrder(null);
-        setPosLoadedCart(null);
-        setPosLoadedCustomer(null);
-      }
-      refreshAllHospitalData();
-      return { success: true, sale_id: data.sale_id, receipt_number: data.receipt_number };
-    }
-    throw new Error(data.error || 'Sale failed');
   };
 
   // Cashier Fail-Safe: Return Order Back to Pharmacist
@@ -1628,6 +1608,20 @@ export default function HospitalHub({
 
                   <button
                     type="button"
+                    onClick={() => setPharmacySubTab('sent')}
+                    className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center space-x-2 shrink-0 ${
+                      pharmacySubTab === 'sent' ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Sent to Cashier</span>
+                    {sentToCashierOrders.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-black">{sentToCashierOrders.length}</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setPharmacySubTab('returned')}
                     className={`px-4 py-2.5 rounded-2xl font-bold text-xs flex items-center space-x-2 shrink-0 ${
                       pharmacySubTab === 'returned' ? 'bg-rose-600 text-white shadow-md' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1648,7 +1642,7 @@ export default function HospitalHub({
                     }`}
                   >
                     <Pill className="w-3.5 h-3.5" />
-                    <span>Formulary Stock ({medicines.length})</span>
+                    <span>Stock, Receiving &amp; Pricing ({medicines.length})</span>
                   </button>
                 </div>
               </div>
@@ -1680,10 +1674,10 @@ export default function HospitalHub({
                             <button
                               type="button"
                               onClick={() => handleLoadPrescriptionIntoPOS(presc)}
-                              className="flex-1 lg:flex-none px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center space-x-1.5"
+                              className="flex-1 lg:flex-none px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center justify-center space-x-1.5"
                             >
                               <ShoppingCart className="w-3.5 h-3.5" />
-                              <span>POS & Charge Here</span>
+                              <span>Edit Basket in POS &rarr;</span>
                             </button>
                             <button
                               type="button"
@@ -1785,21 +1779,77 @@ export default function HospitalHub({
                         Cancel Revision
                       </button>
                     </div>
+                  ) : activeLoadedPrescription ? (
+                    <div className="p-4 rounded-2xl bg-blue-500/10 border border-blue-500/30 text-xs text-blue-900 dark:text-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <p className="font-black text-sm text-blue-700 dark:text-blue-300">
+                          Editing Doctor Rx Basket: {activeLoadedPrescription.patient_name} ({activeLoadedPrescription.opd_number})
+                        </p>
+                        <p className="text-[11px] mt-0.5">
+                          Add OTC items or swap brands below, then click <strong>Send Rx Basket to Cashier</strong>. Only the Cashier can close the sale.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveLoadedPrescription(null);
+                          setPosLoadedCart([]);
+                          setPosLoadedCustomer({ name: '', phone: '' });
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 text-blue-600 font-bold shrink-0 border border-blue-500/20"
+                      >
+                        Cancel Rx Edit
+                      </button>
+                    </div>
                   ) : (
                     <div className="p-3.5 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-xs text-purple-800 dark:text-purple-200 flex items-center justify-between">
-                      <span><strong>Shared Pharmacy Counter Mode:</strong> Customer name & phone are optional. Build the basket and click <strong>Send to Cashier</strong> using your personal 4-digit Pharmacist PIN.</span>
+                      <span><strong>Shared Pharmacy Counter Mode (Cashier-Only Settlement):</strong> Build the basket and click <strong>Send to Cashier</strong> using your personal 4-digit Pharmacist PIN. Only the Cashier can close sales.</span>
                     </div>
                   )}
                   <SoloPOS
                     drugs={medicines}
                     currency={curr}
-                    onCompleteSale={handleHospitalPOSSale}
+                    cashierOnlyMode={true}
                     onSendToCashier={requestPharmacistPinForWalkIn}
-                    sendToCashierLabel={activeReturnedOrder ? `Send Revised ${activeReturnedOrder.order.ticket_number} to Cashier →` : null}
+                    sendToCashierLabel={
+                      activeReturnedOrder
+                        ? `Send Revised ${activeReturnedOrder.order.ticket_number} to Cashier →`
+                        : activeLoadedPrescription
+                        ? `Send ${activeLoadedPrescription.opd_number} Rx Basket to Cashier →`
+                        : null
+                    }
                     showToast={showToast}
                     externalCart={posLoadedCart}
                     externalCustomer={posLoadedCustomer}
                   />
+                </div>
+              )}
+
+              {/* SUB-TAB 3B: SENT TO CASHIER (LIVE TICKET TRACKER) */}
+              {pharmacySubTab === 'sent' && (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-xs text-indigo-800 dark:text-indigo-200">
+                    <strong>Awaiting Cashier Payment:</strong> These pharmacy baskets have been sent to Cashier &amp; Billing. Pharmacists cannot close sales directly; direct the patient to Cashier with their ticket number.
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {sentToCashierOrders.map(ord => (
+                      <div key={ord.id} className="p-4 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="px-2.5 py-0.5 rounded-lg bg-indigo-500/15 text-indigo-600 font-mono font-black">{ord.ticket_number}</span>
+                          <span className="font-black text-emerald-600">{curr} {Number(ord.total_amount).toLocaleString()}</span>
+                        </div>
+                        <div className="font-bold text-slate-900 dark:text-white">{ord.patient_name || 'Walk-in Patient'}</div>
+                        <div className="text-[11px] text-slate-500">
+                          Prepared by <strong>{ord.served_by_name}</strong> · {(ord.items || []).length} item(s)
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {sentToCashierOrders.length === 0 && (
+                    <div className="p-12 text-center text-slate-400 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-white/10">
+                      No tickets currently waiting at Cashier.
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1853,43 +1903,15 @@ export default function HospitalHub({
                 </div>
               )}
 
-              {/* SUB-TAB 4: FORMULARY STOCK */}
+              {/* SUB-TAB 4: STOCK RECEIVING, PRICING & FORMULARY */}
               {pharmacySubTab === 'stock' && (
-                <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-white/10 p-4 space-y-3">
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      placeholder="Search formulary..."
-                      value={stockSearchQuery}
-                      onChange={e => setStockSearchQuery(e.target.value)}
-                      className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-xs"
-                    />
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-slate-50 dark:bg-slate-800/40 text-slate-500 uppercase font-black text-[9px]">
-                        <tr>
-                          <th className="py-2.5 px-3">Medication</th>
-                          <th className="py-2.5 px-3">Molecule</th>
-                          <th className="py-2.5 px-3 text-center">Packs</th>
-                          <th className="py-2.5 px-3 text-right">Unit Price</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                        {medicines
-                          .filter(m => !stockSearchQuery.trim() || (m.brand_name || '').toLowerCase().includes(stockSearchQuery.toLowerCase()) || (m.molecule_name || '').toLowerCase().includes(stockSearchQuery.toLowerCase()))
-                          .map(m => (
-                            <tr key={m.id}>
-                              <td className="py-2.5 px-3 font-bold">{m.brand_name || m.name}</td>
-                              <td className="py-2.5 px-3 text-slate-500">{m.molecule_name}</td>
-                              <td className="py-2.5 px-3 text-center font-bold">{m.total_packs ?? m.stock_boxes ?? 0}</td>
-                              <td className="py-2.5 px-3 text-right font-mono">{curr} {(m.unit_price || m.pack_price || 0).toLocaleString()}</td>
-                            </tr>
-                          ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                <HospitalPharmacyStock
+                  medicines={medicines}
+                  currency={curr}
+                  authFetch={authFetch}
+                  onRefreshMedicines={fetchMedicines}
+                  showToast={showToast}
+                />
               )}
             </div>
           )}
@@ -1993,6 +2015,7 @@ export default function HospitalHub({
                       <button
                         onClick={() => {
                           setSelectedVisitForBilling(bill);
+                          setCashTendered('');
                           setPaymentForm({
                             payment_method: bill.insurance_provider && bill.insurance_provider !== 'Cash' ? 'SHA / NHIF' : 'Cash',
                             reference_code: '',
@@ -2455,6 +2478,37 @@ export default function HospitalHub({
               {paymentForm.payment_method === 'M-Pesa' && (
                 <input type="text" required placeholder="M-Pesa Ref Code (e.g. QKH839210)" value={paymentForm.reference_code} onChange={e => setPaymentForm({ ...paymentForm, reference_code: e.target.value })} className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-white/10 font-mono uppercase" />
               )}
+
+              {paymentForm.payment_method === 'Cash' && (() => {
+                const patientPays = Math.max(0, Math.round((selectedVisitForBilling.total_amount || 0) * (1 - (paymentForm.insurance_coverage_pct || 0) / 100)));
+                const tenderedNum = Number(cashTendered || 0);
+                const changeDue = tenderedNum > 0 ? tenderedNum - patientPays : 0;
+                return (
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-white/10 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-600 dark:text-slate-300">Cash Tendered ({curr})</span>
+                      <div className="flex gap-1">
+                        <button type="button" onClick={() => setCashTendered(String(patientPays))} className="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-700 font-bold text-[10px]">Exact</button>
+                        <button type="button" onClick={() => setCashTendered(String(Math.ceil(patientPays / 500) * 500))} className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold text-[10px]">Round 500</button>
+                        <button type="button" onClick={() => setCashTendered(String(Math.ceil(patientPays / 1000) * 1000))} className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold text-[10px]">Round 1k</button>
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      placeholder={`Enter cash received (Due: ${curr} ${patientPays.toLocaleString()})`}
+                      value={cashTendered}
+                      onChange={e => setCashTendered(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 font-bold"
+                    />
+                    {tenderedNum > 0 && (
+                      <div className={`flex justify-between font-black text-xs pt-1 ${changeDue >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                        <span>{changeDue >= 0 ? 'Change to Return:' : 'Short By:'}</span>
+                        <span>{curr} {Math.abs(changeDue).toLocaleString()}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <button type="submit" className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-black">Confirm Payment & Print Receipt</button>
             </form>
