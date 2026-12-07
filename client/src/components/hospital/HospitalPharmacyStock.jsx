@@ -589,189 +589,230 @@ export default function HospitalPharmacyStock({
         </div>
       </div>
 
-      {/* RECEIVE STOCK / ADD BATCH MODAL */}
+      {/* RECEIVE STOCK / ADD BATCH MODAL (SPACIOUS FEFO DUAL-PRICING DESIGN) */}
       {batchModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
+          <div className="w-full max-w-2xl max-h-[94vh] overflow-y-auto rounded-[28px] bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl overflow-hidden">
+            {/* Soft Emerald Gradient Header */}
+            <div className="px-7 pt-6 pb-4 bg-gradient-to-r from-emerald-50/90 via-teal-50/50 to-white dark:from-emerald-950/40 dark:via-slate-900 dark:to-slate-900 flex items-start justify-between border-b border-slate-100 dark:border-slate-800">
               <div>
-                <h4 className="font-black text-base text-slate-900 dark:text-white flex items-center gap-2">
-                  <Package className="w-5 h-5 text-emerald-600" />
-                  Receive Hospital Pharmacy Stock &amp; Set Pricing
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                  INVENTORY INTAKE &amp; DUAL PRICING
+                </p>
+                <h4 className="font-black text-xl text-slate-900 dark:text-white mt-0.5">
+                  Receive Stock Batch (FEFO)
                 </h4>
-                <p className="text-xs text-slate-500">Logs a new FEFO batch, updates retail/wholesale pricing, and optionally posts to Accountant AP.</p>
               </div>
-              <button type="button" onClick={() => setBatchModalOpen(false)} className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => setBatchModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-500 transition"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmitBatch} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
-                  <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Medicine *</label>
-                  <select
-                    value={batchForm.medicine_id}
-                    onChange={(e) => handleBatchMedChange(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
-                    required
+            <form onSubmit={handleSubmitBatch} className="p-6 sm:p-7 space-y-5 text-sm">
+              {/* Medicine Selector with inline + Add New Medicine */}
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    Select Medicine / Product *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBatchModalOpen(false);
+                      setNewMedModalOpen(true);
+                    }}
+                    className="px-3 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold border border-emerald-200/70 dark:border-emerald-800/50 transition"
                   >
-                    <option value="">Select Medicine...</option>
-                    {medicines.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.brand_name} {m.strength} ({m.molecule_name}) — Stock: {m.total_packs} pk
-                      </option>
-                    ))}
-                  </select>
+                    + Add New Medicine
+                  </button>
                 </div>
+                <select
+                  value={batchForm.medicine_id}
+                  onChange={(e) => handleBatchMedChange(e.target.value)}
+                  className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  required
+                >
+                  <option value="">-- Choose from Pharmacy Formulary ({medicines.length} Medicines) --</option>
+                  {medicines.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.brand_name} {m.strength} ({m.molecule_name}) — Stock: {m.total_packs} pk
+                    </option>
+                  ))}
+                </select>
+              </div>
 
+              {/* Batch / Expiry / Packs / Supplier 2x2 Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Batch / Lot Number *</label>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-200 block mb-1.5">Batch / Lot Number *</label>
                   <input
                     type="text"
-                    placeholder="e.g. BTH-2026-09A"
+                    placeholder="e.g. B-2026-X8"
                     value={batchForm.batch_number}
                     onChange={(e) => setBatchForm({ ...batchForm, batch_number: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                    className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     required
                   />
                 </div>
 
                 <div>
-                  <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Supplier / Distributor</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. KEMSA / Phillips Pharma"
-                    value={batchForm.supplier}
-                    onChange={(e) => setBatchForm({ ...batchForm, supplier: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-                  />
-                </div>
-
-                <div>
-                  <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Packs Received *</label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={batchForm.packs_received}
-                    onChange={(e) => setBatchForm({ ...batchForm, packs_received: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Expiry Date *</label>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-200 block mb-1.5">Expiry Date *</label>
                   <input
                     type="date"
                     value={batchForm.expiry_date}
                     onChange={(e) => setBatchForm({ ...batchForm, expiry_date: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                    className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     required
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-200 block mb-1.5">Packs Received *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    placeholder="e.g. 50"
+                    value={batchForm.packs_received}
+                    onChange={(e) => setBatchForm({ ...batchForm, packs_received: e.target.value })}
+                    className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-200 block mb-1.5">Supplier / Wholesaler</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Meds Wholesalers Ltd"
+                    value={batchForm.supplier}
+                    onChange={(e) => setBatchForm({ ...batchForm, supplier: e.target.value })}
+                    className="w-full px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
 
-              {/* Pricing Section */}
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                    <TrendingUp className="w-4 h-4 text-blue-600" />
-                    Wholesale Cost &amp; Retail Pricing Adjustment
-                  </span>
+              {/* Set Wholesaler Cost & Retail Selling Price Card */}
+              <div className="p-5 rounded-3xl bg-slate-50/80 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h5 className="font-extrabold text-sm text-slate-900 dark:text-white">
+                      Set Wholesaler Cost &amp; Retail Selling Price
+                    </h5>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Lock in your profit margin for this batch
+                    </p>
+                  </div>
                   <div className="flex items-center gap-2">
                     {batchMarginPct !== null && (
-                      <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black ${
+                      <span className={`px-3 py-1 rounded-full text-xs font-black ${
                         Number(batchMarginPct) >= 20 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                       }`}>
-                        Margin: {batchMarginPct}%
+                        {batchMarginPct}% Margin
                       </span>
                     )}
                     <button
                       type="button"
                       onClick={autoCalculateBatchPrices}
-                      className="px-2.5 py-1 rounded-full bg-blue-600 text-white font-bold text-[11px] hover:bg-blue-500"
+                      className="px-3.5 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-xs flex items-center gap-1 transition"
                     >
-                      Auto-Calc Strip &amp; Unit
+                      <span>⚡ Auto-Calculate</span>
                     </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="text-[11px] font-bold text-slate-500 block mb-1">Buying Cost / Pack</label>
+                    <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1.5">
+                      Wholesale Buying Cost ({currency})
+                    </label>
                     <input
                       type="number"
                       step="0.01"
-                      placeholder="0.00"
+                      placeholder="e.g. 500"
                       value={batchForm.cost_price_per_pack}
                       onChange={(e) => setBatchForm({ ...batchForm, cost_price_per_pack: e.target.value })}
-                      className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+                      className="w-full px-4 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
+
                   <div>
-                    <label className="text-[11px] font-bold text-slate-500 block mb-1">Retail Pack Price</label>
+                    <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1.5">
+                      Retail Selling Pack Price ({currency}) *
+                    </label>
                     <input
                       type="number"
                       step="0.01"
-                      placeholder="0.00"
+                      placeholder="e.g. 850"
                       value={batchForm.pack_price}
                       onChange={(e) => setBatchForm({ ...batchForm, pack_price: e.target.value })}
-                      className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 font-bold text-emerald-700 dark:text-emerald-400"
+                      className="w-full px-4 py-3 rounded-2xl bg-emerald-50/50 dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 font-bold text-sm text-emerald-800 dark:text-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
+
                   <div>
-                    <label className="text-[11px] font-bold text-slate-500 block mb-1">Strip Price</label>
+                    <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1.5">
+                      Price per Strip ({currency})
+                    </label>
                     <input
                       type="number"
                       step="0.01"
-                      placeholder="Optional"
+                      placeholder="e.g. 85"
                       value={batchForm.strip_price}
                       onChange={(e) => setBatchForm({ ...batchForm, strip_price: e.target.value })}
-                      className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                      className="w-full px-4 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
+
                   <div>
-                    <label className="text-[11px] font-bold text-slate-500 block mb-1">Unit / Pill Price</label>
+                    <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1.5">
+                      Single Pill / Unit ({currency})
+                    </label>
                     <input
                       type="number"
                       step="0.01"
-                      placeholder="Optional"
+                      placeholder="e.g. 10"
                       value={batchForm.unit_price}
                       onChange={(e) => setBatchForm({ ...batchForm, unit_price: e.target.value })}
-                      className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                      className="w-full px-4 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-4 pt-1">
-                  <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                <div className="flex flex-wrap items-center gap-5 pt-1 text-xs">
+                  <label className="inline-flex items-center gap-2 font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={batchForm.allow_strip_sales}
                       onChange={(e) => setBatchForm({ ...batchForm, allow_strip_sales: e.target.checked })}
+                      className="w-4 h-4 rounded accent-blue-600"
                     />
-                    <span>Allow Strip Sales</span>
+                    <span>Allow Blister Strip Dispensing (+ Strip)</span>
                   </label>
-                  <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                  <label className="inline-flex items-center gap-2 font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={batchForm.allow_unit_sales}
                       onChange={(e) => setBatchForm({ ...batchForm, allow_unit_sales: e.target.checked })}
+                      className="w-4 h-4 rounded accent-blue-600"
                     />
-                    <span>Allow Loose Unit Sales</span>
+                    <span>Allow Loose Pill Dispensing (+ 1)</span>
                   </label>
                 </div>
               </div>
 
               {/* Accountant AP Auto-Sync */}
-              <div className="p-3.5 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/50 space-y-2">
+              <div className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/50 space-y-2.5 text-xs">
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
                   <span className="inline-flex items-center gap-2 font-bold text-indigo-900 dark:text-indigo-200">
                     <input
                       type="checkbox"
                       checked={batchForm.record_ap_bill}
                       onChange={(e) => setBatchForm({ ...batchForm, record_ap_bill: e.target.checked })}
+                      className="w-4 h-4 rounded accent-indigo-600"
                     />
                     <Receipt className="w-4 h-4 text-indigo-600" />
                     <span>Also record Supplier Invoice in Accountant Accounts Payable</span>
@@ -784,42 +825,32 @@ export default function HospitalPharmacyStock({
                 </label>
 
                 {batchForm.record_ap_bill && (
-                  <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                     <input
                       type="text"
                       placeholder="Supplier Invoice / GRN Ref (optional)"
                       value={batchForm.invoice_ref}
                       onChange={(e) => setBatchForm({ ...batchForm, invoice_ref: e.target.value })}
-                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800"
+                      className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-xs"
                     />
                     <input
                       type="date"
                       title="Payment Due Date"
                       value={batchForm.due_date}
                       onChange={(e) => setBatchForm({ ...batchForm, due_date: e.target.value })}
-                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800"
+                      className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-xs"
                     />
                   </div>
                 )}
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setBatchModalOpen(false)}
-                  className="px-4 py-2.5 rounded-full bg-slate-100 dark:bg-slate-800 font-bold text-slate-600 dark:text-slate-300"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={batchSubmitting}
-                  className="px-6 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold flex items-center gap-1.5 shadow-lg shadow-emerald-600/20 disabled:opacity-50"
-                >
-                  <CheckCircle className="w-4 h-4" />
-                  <span>{batchSubmitting ? 'Receiving Stock...' : 'Receive Stock & Save Pricing'}</span>
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={batchSubmitting}
+                className="w-full py-4 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/25 disabled:opacity-50 transition"
+              >
+                <span>{batchSubmitting ? 'Saving Stock Intake...' : 'Complete Stock Intake & Save Prices'}</span>
+              </button>
             </form>
           </div>
         </div>
